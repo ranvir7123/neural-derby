@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PHANTOM — on-device AI mirror</title>
+<link rel="stylesheet" href="core/style.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="out" width="1280" height="720"></canvas>
+  <div id="flash"></div>
+
+  <header id="brand">
+    <div class="word">PHANTOM</div>
+    <div class="sub">On-device AI mirror</div>
+  </header>
+
+  <aside id="lab">
+    <div class="row"><span>FPS</span><b id="lab-fps">–</b></div>
+    <div class="row"><span>Segment</span><b id="lab-seg">–</b></div>
+    <div class="row"><span>Hands</span><b id="lab-hand">–</b></div>
+    <div class="row"><span>Detect</span><b id="lab-det">–</b></div>
+    <div class="row"><span>Runs on</span><b id="lab-dev">–</b></div>
+    <div class="offline">0 bytes sent · works offline</div>
+  </aside>
+
+  <section id="inside">
+    <div class="inside-title">What the AI sees</div>
+    <div class="pipe">
+      <figure><canvas id="tap-cam" width="160" height="90"></canvas><figcaption>Camera<br><i>640×360</i></figcaption></figure>
+      <div class="arrow">→</div>
+      <figure><canvas id="tap-mask" width="160" height="90"></canvas><figcaption>Segmentation<br><i>256×144 mask</i></figcaption></figure>
+      <div class="arrow">→</div>
+      <figure><canvas id="tap-hand" width="160" height="90"></canvas><figcaption>Hands + gesture<br><i>21 keypoints</i></figcaption></figure>
+      <div class="arrow">→</div>
+      <figure><canvas id="tap-det" width="160" height="90"></canvas><figcaption>Detection<br><i>80 classes</i></figcaption></figure>
+    </div>
+  </section>
+
+  <div id="title-card">
+    <div class="tc-concept" id="tc-concept"></div>
+    <div class="tc-name" id="tc-name"></div>
+    <div class="tc-tag" id="tc-tag"></div>
+  </div>
+
+  <div id="toast"></div>
+
+  <div id="legend"></div>
+  <div id="concept-chip"></div>
+  <nav id="dock"></nav>
+
+  <div id="splash">
+    <div class="splash-inner">
+      <div class="sp-kicker">Edge AI · UCS668 · Project 2</div>
+      <h1>PHANTOM</h1>
+      <p class="sp-lead">A mirror that edits reality in real time.<br>Segmentation, detection and gesture models running entirely on this laptop.</p>
+      <div id="load-list"></div>
+      <button id="start" disabled>Loading models…</button>
+      <div class="sp-foot">No cloud. No upload. Every pixel stays on the device.</div>
+    </div>
+  </div>
+</div>
+<script type="module" src="core/app.js"></script>
+</body>
+</html>
