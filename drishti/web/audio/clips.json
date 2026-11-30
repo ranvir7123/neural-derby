@@ -1,0 +1,586 @@
+[
+ {
+  "text": "Drishti is on. I will tell you what is around you. Press space to hear the whole scene.",
+  "file": "p001.mp3"
+ },
+ {
+  "text": "Explore mode.",
+  "file": "p002.mp3"
+ },
+ {
+  "text": "Find mode.",
+  "file": "p003.mp3"
+ },
+ {
+  "text": "Walking mode on. I will warn you if something blocks your path.",
+  "file": "p004.mp3"
+ },
+ {
+  "text": "Walking mode off.",
+  "file": "p005.mp3"
+ },
+ {
+  "text": "Using the 8-bit model, a third of the size, on the graphics chip.",
+  "file": "p006.mp3"
+ },
+ {
+  "text": "Using the 8-bit model, a third of the size, on the processor.",
+  "file": "p007.mp3"
+ },
+ {
+  "text": "Using the full-precision model.",
+  "file": "p008.mp3"
+ },
+ {
+  "text": "Internet is off. I am still working.",
+  "file": "p009.mp3"
+ },
+ {
+  "text": "Back online. Nothing is sent anywhere.",
+  "file": "p010.mp3"
+ },
+ {
+  "text": "Path clear.",
+  "file": "p011.mp3"
+ },
+ {
+  "text": "Stop.",
+  "file": "p012.mp3"
+ },
+ {
+  "text": "Turn slowly.",
+  "file": "p013.mp3"
+ },
+ {
+  "text": "Looking for a bottle.",
+  "file": "p014.mp3"
+ },
+ {
+  "text": "Looking for a cup.",
+  "file": "p015.mp3"
+ },
+ {
+  "text": "Looking for a phone.",
+  "file": "p016.mp3"
+ },
+ {
+  "text": "Looking for a chair.",
+  "file": "p017.mp3"
+ },
+ {
+  "text": "Looking for a person.",
+  "file": "p018.mp3"
+ },
+ {
+  "text": "Looking for a book.",
+  "file": "p019.mp3"
+ },
+ {
+  "text": "Looking for a laptop.",
+  "file": "p020.mp3"
+ },
+ {
+  "text": "Looking for a backpack.",
+  "file": "p021.mp3"
+ },
+ {
+  "text": "A person is in your path.",
+  "file": "p022.mp3"
+ },
+ {
+  "text": "A chair is in your path.",
+  "file": "p023.mp3"
+ },
+ {
+  "text": "A sofa is in your path.",
+  "file": "p024.mp3"
+ },
+ {
+  "text": "A table is in your path.",
+  "file": "p025.mp3"
+ },
+ {
+  "text": "A plant is in your path.",
+  "file": "p026.mp3"
+ },
+ {
+  "text": "A screen is in your path.",
+  "file": "p027.mp3"
+ },
+ {
+  "text": "A bottle is in your path.",
+  "file": "p028.mp3"
+ },
+ {
+  "text": "A bicycle is in your path.",
+  "file": "p029.mp3"
+ },
+ {
+  "text": "A motorbike is in your path.",
+  "file": "p030.mp3"
+ },
+ {
+  "text": "A car is in your path.",
+  "file": "p031.mp3"
+ },
+ {
+  "text": "A bus is in your path.",
+  "file": "p032.mp3"
+ },
+ {
+  "text": "A train is in your path.",
+  "file": "p033.mp3"
+ },
+ {
+  "text": "An aeroplane is in your path.",
+  "file": "p034.mp3"
+ },
+ {
+  "text": "A boat is in your path.",
+  "file": "p035.mp3"
+ },
+ {
+  "text": "A bird is in your path.",
+  "file": "p036.mp3"
+ },
+ {
+  "text": "A cat is in your path.",
+  "file": "p037.mp3"
+ },
+ {
+  "text": "A dog is in your path.",
+  "file": "p038.mp3"
+ },
+ {
+  "text": "A horse is in your path.",
+  "file": "p039.mp3"
+ },
+ {
+  "text": "A sheep is in your path.",
+  "file": "p040.mp3"
+ },
+ {
+  "text": "A cow is in your path.",
+  "file": "p041.mp3"
+ },
+ {
+  "text": "Something is in your path.",
+  "file": "p042.mp3"
+ },
+ {
+  "text": "On your left, at 10 o'clock.",
+  "file": "p043.mp3"
+ },
+ {
+  "text": "Slightly left, at 11 o'clock.",
+  "file": "p044.mp3"
+ },
+ {
+  "text": "Straight ahead.",
+  "file": "p045.mp3"
+ },
+ {
+  "text": "Slightly right, at 1 o'clock.",
+  "file": "p046.mp3"
+ },
+ {
+  "text": "On your right, at 2 o'clock.",
+  "file": "p047.mp3"
+ },
+ {
+  "text": "Approaching.",
+  "file": "p048.mp3"
+ },
+ {
+  "text": "Found.",
+  "file": "p049.mp3"
+ },
+ {
+  "text": "Within reach.",
+  "file": "p050.mp3"
+ },
+ {
+  "text": "Far away.",
+  "file": "p051.mp3"
+ },
+ {
+  "text": "About 1 metre.",
+  "file": "p052.mp3"
+ },
+ {
+  "text": "About 1.5 metres.",
+  "file": "p053.mp3"
+ },
+ {
+  "text": "About 2 metres.",
+  "file": "p054.mp3"
+ },
+ {
+  "text": "About 2.5 metres.",
+  "file": "p055.mp3"
+ },
+ {
+  "text": "About 3 metres.",
+  "file": "p056.mp3"
+ },
+ {
+  "text": "About 3.5 metres.",
+  "file": "p057.mp3"
+ },
+ {
+  "text": "About 4 metres.",
+  "file": "p058.mp3"
+ },
+ {
+  "text": "About 4.5 metres.",
+  "file": "p059.mp3"
+ },
+ {
+  "text": "About 5 metres.",
+  "file": "p060.mp3"
+ },
+ {
+  "text": "About 5.5 metres.",
+  "file": "p061.mp3"
+ },
+ {
+  "text": "About 6 metres.",
+  "file": "p062.mp3"
+ },
+ {
+  "text": "About 6.5 metres.",
+  "file": "p063.mp3"
+ },
+ {
+  "text": "About 7 metres.",
+  "file": "p064.mp3"
+ },
+ {
+  "text": "About 7.5 metres.",
+  "file": "p065.mp3"
+ },
+ {
+  "text": "About 8 metres.",
+  "file": "p066.mp3"
+ },
+ {
+  "text": "Person.",
+  "file": "p067.mp3"
+ },
+ {
+  "text": "Bicycle.",
+  "file": "p068.mp3"
+ },
+ {
+  "text": "Car.",
+  "file": "p069.mp3"
+ },
+ {
+  "text": "Motorcycle.",
+  "file": "p070.mp3"
+ },
+ {
+  "text": "Airplane.",
+  "file": "p071.mp3"
+ },
+ {
+  "text": "Bus.",
+  "file": "p072.mp3"
+ },
+ {
+  "text": "Train.",
+  "file": "p073.mp3"
+ },
+ {
+  "text": "Truck.",
+  "file": "p074.mp3"
+ },
+ {
+  "text": "Boat.",
+  "file": "p075.mp3"
+ },
+ {
+  "text": "Traffic light.",
+  "file": "p076.mp3"
+ },
+ {
+  "text": "Fire hydrant.",
+  "file": "p077.mp3"
+ },
+ {
+  "text": "Stop sign.",
+  "file": "p078.mp3"
+ },
+ {
+  "text": "Parking meter.",
+  "file": "p079.mp3"
+ },
+ {
+  "text": "Bench.",
+  "file": "p080.mp3"
+ },
+ {
+  "text": "Bird.",
+  "file": "p081.mp3"
+ },
+ {
+  "text": "Cat.",
+  "file": "p082.mp3"
+ },
+ {
+  "text": "Dog.",
+  "file": "p083.mp3"
+ },
+ {
+  "text": "Horse.",
+  "file": "p084.mp3"
+ },
+ {
+  "text": "Sheep.",
+  "file": "p085.mp3"
+ },
+ {
+  "text": "Cow.",
+  "file": "p086.mp3"
+ },
+ {
+  "text": "Elephant.",
+  "file": "p087.mp3"
+ },
+ {
+  "text": "Bear.",
+  "file": "p088.mp3"
+ },
+ {
+  "text": "Zebra.",
+  "file": "p089.mp3"
+ },
+ {
+  "text": "Giraffe.",
+  "file": "p090.mp3"
+ },
+ {
+  "text": "Backpack.",
+  "file": "p091.mp3"
+ },
+ {
+  "text": "Umbrella.",
+  "file": "p092.mp3"
+ },
+ {
+  "text": "Handbag.",
+  "file": "p093.mp3"
+ },
+ {
+  "text": "Tie.",
+  "file": "p094.mp3"
+ },
+ {
+  "text": "Suitcase.",
+  "file": "p095.mp3"
+ },
+ {
+  "text": "Frisbee.",
+  "file": "p096.mp3"
+ },
+ {
+  "text": "Skis.",
+  "file": "p097.mp3"
+ },
+ {
+  "text": "Snowboard.",
+  "file": "p098.mp3"
+ },
+ {
+  "text": "Sports ball.",
+  "file": "p099.mp3"
+ },
+ {
+  "text": "Kite.",
+  "file": "p100.mp3"
+ },
+ {
+  "text": "Baseball bat.",
+  "file": "p101.mp3"
+ },
+ {
+  "text": "Baseball glove.",
+  "file": "p102.mp3"
+ },
+ {
+  "text": "Skateboard.",
+  "file": "p103.mp3"
+ },
+ {
+  "text": "Surfboard.",
+  "file": "p104.mp3"
+ },
+ {
+  "text": "Tennis racket.",
+  "file": "p105.mp3"
+ },
+ {
+  "text": "Bottle.",
+  "file": "p106.mp3"
+ },
+ {
+  "text": "Wine glass.",
+  "file": "p107.mp3"
+ },
+ {
+  "text": "Cup.",
+  "file": "p108.mp3"
+ },
+ {
+  "text": "Fork.",
+  "file": "p109.mp3"
+ },
+ {
+  "text": "Knife.",
+  "file": "p110.mp3"
+ },
+ {
+  "text": "Spoon.",
+  "file": "p111.mp3"
+ },
+ {
+  "text": "Bowl.",
+  "file": "p112.mp3"
+ },
+ {
+  "text": "Banana.",
+  "file": "p113.mp3"
+ },
+ {
+  "text": "Apple.",
+  "file": "p114.mp3"
+ },
+ {
+  "text": "Sandwich.",
+  "file": "p115.mp3"
+ },
+ {
+  "text": "Orange.",
+  "file": "p116.mp3"
+ },
+ {
+  "text": "Broccoli.",
+  "file": "p117.mp3"
+ },
+ {
+  "text": "Carrot.",
+  "file": "p118.mp3"
+ },
+ {
+  "text": "Hot dog.",
+  "file": "p119.mp3"
+ },
+ {
+  "text": "Pizza.",
+  "file": "p120.mp3"
+ },
+ {
+  "text": "Donut.",
+  "file": "p121.mp3"
+ },
+ {
+  "text": "Cake.",
+  "file": "p122.mp3"
+ },
+ {
+  "text": "Chair.",
+  "file": "p123.mp3"
+ },
+ {
+  "text": "Sofa.",
+  "file": "p124.mp3"
+ },
+ {
+  "text": "Plant.",
+  "file": "p125.mp3"
+ },
+ {
+  "text": "Bed.",
+  "file": "p126.mp3"
+ },
+ {
+  "text": "Table.",
+  "file": "p127.mp3"
+ },
+ {
+  "text": "Toilet.",
+  "file": "p128.mp3"
+ },
+ {
+  "text": "Screen.",
+  "file": "p129.mp3"
+ },
+ {
+  "text": "Laptop.",
+  "file": "p130.mp3"
+ },
+ {
+  "text": "Mouse.",
+  "file": "p131.mp3"
+ },
+ {
+  "text": "Remote.",
+  "file": "p132.mp3"
+ },
+ {
+  "text": "Keyboard.",
+  "file": "p133.mp3"
+ },
+ {
+  "text": "Phone.",
+  "file": "p134.mp3"
+ },
+ {
+  "text": "Microwave.",
+  "file": "p135.mp3"
+ },
+ {
+  "text": "Oven.",
+  "file": "p136.mp3"
+ },
+ {
+  "text": "Toaster.",
+  "file": "p137.mp3"
+ },
+ {
+  "text": "Sink.",
+  "file": "p138.mp3"
+ },
+ {
+  "text": "Refrigerator.",
+  "file": "p139.mp3"
+ },
+ {
+  "text": "Book.",
+  "file": "p140.mp3"
+ },
+ {
+  "text": "Clock.",
+  "file": "p141.mp3"
+ },
+ {
+  "text": "Vase.",
+  "file": "p142.mp3"
+ },
+ {
+  "text": "Scissors.",
+  "file": "p143.mp3"
+ },
+ {
+  "text": "Teddy bear.",
+  "file": "p144.mp3"
+ },
+ {
+  "text": "Hair drier.",
+  "file": "p145.mp3"
+ },
+ {
+  "text": "Toothbrush.",
+  "file": "p146.mp3"
+ }
+]

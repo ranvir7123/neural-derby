@@ -10,7 +10,7 @@ On top of these, a low-light step brightens dark frames before the models see th
 ## Before you start
 1. Start the server: in the `drishti/web` folder, run `python -m http.server 8766`.
 2. Open Chrome at http://localhost:8766. Use Chrome, not the Claude app's browser, because the camera only works in Chrome.
-3. Wait for all three models to show a tick, then press **Start camera and voice**. Allow the camera.
+3. Wait for all four rows on the yellow card to show a tick (three models and "Recorded voice, 146 phrases"), then press **Start camera and voice**. Allow the camera.
 4. Turn the laptop volume up. Put a bottle, a cup and a chair within view of the camera.
 5. Walking mode starts **off**, so the person sitting at the laptop does not set off "Stop, a person is in your path". Turn it on only for its moment in the script.
 
@@ -32,7 +32,8 @@ On top of these, a low-light step brightens dark frames before the models see th
 E explore · F find (press again to change the object) · W walking mode · A AI view · B low-light boost · D dark room · M 8-bit model · V voice on or off · Space describe the scene
 
 ## If something goes wrong
-- **No sound:** check the volume, and that Voice (V) is on. The speech uses Windows' built-in voices, which work offline.
+- **No sound:** check the volume, and that Voice (V) is on. Most sentences play from recorded phrase files in `drishti/web/audio` (recorded once with ElevenLabs, played offline). The scene description (Space) and anything not recorded use Windows' built-in voice, which also works offline.
+- **"Recorded voice: Not found" on the start card:** the `audio` folder is missing. The app still talks, in the built-in voice.
 - **Camera blocked:** click the camera icon in Chrome's address bar, allow it, and press Start again.
 - **It keeps saying "Stop, a person is in your path":** Walking mode is on. Press **W** to turn it off.
 - **Slow:** close other tabs. You can make the models run less often by adding `?det_ms=250&seg_ms=400` to the address.

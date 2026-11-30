@@ -19,7 +19,7 @@ function makeCanvas(w, h, read = false) {
 }
 
 // ---------- vocabulary ----------
-const NAME = { 'cell phone': 'phone', 'dining table': 'table', diningtable: 'table', 'potted plant': 'plant', pottedplant: 'plant', tv: 'screen', couch: 'sofa', motorbike: 'motorbike', aeroplane: 'aeroplane' };
+const NAME = { 'cell phone': 'phone', 'dining table': 'table', diningtable: 'table', 'potted plant': 'plant', pottedplant: 'plant', tv: 'screen', tvmonitor: 'screen', couch: 'sofa', motorbike: 'motorbike', aeroplane: 'aeroplane' };
 const nameOf = (l) => NAME[l] || l;
 // typical real [height, width] in metres, used to turn box size into distance
 const SIZE = {
@@ -51,7 +51,8 @@ function distWords(d) {
   const r = Math.round(d * 2) / 2;
   return `about ${r} ${r === 1 ? 'metre' : 'metres'}`;
 }
-const distShort = (d) => d == null ? '' : d < 10 ? `${d.toFixed(1)} m` : `${Math.round(d)} m`;
+// same rounding as the spoken distance, so the label and the voice never disagree
+const distShort = (d) => d == null ? '' : d < 0.8 ? 'in reach' : d > 8 ? 'far' : `${Math.round(d * 2) / 2} m`;
 
 // ---------- state ----------
 const S = {
@@ -104,14 +105,19 @@ const rgbCss = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
 
 // ---------- model loading ----------
 const loadList = $('load');
+// one row per model on the start screen: a title, and a detail line that shows progress, then where it runs
 function loadRow(label) {
-  const li = document.createElement('li'); li.className = 'wait'; li.textContent = label; loadList.append(li);
+  const li = document.createElement('li'); li.className = 'wait';
+  const t = document.createElement('span'), d = document.createElement('small');
+  t.textContent = label; d.textContent = 'Waiting'; li.append(t, d); loadList.append(li);
   return {
-    set: (p) => { li.textContent = `${label}  ${Math.round(p * 100)}%`; },
-    ok: (extra) => { li.className = 'ok'; li.textContent = extra ? `${label}, ${extra}` : label; },
-    bad: (msg) => { li.className = 'bad'; li.textContent = `${label}: ${msg}`; },
+    set: (p) => { d.textContent = `Downloading, ${Math.round(p * 100)}%`; },
+    ok: (extra) => { li.className = 'ok'; d.textContent = extra || 'Ready'; },
+    bad: (msg) => { li.className = 'bad'; d.textContent = msg; },
   };
 }
+const where = (key) => (S.delegate[key] === 'GPU' ? 'graphics chip' : 'processor');
+const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
 async function fetchBytes(url, onP) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`could not download (${res.status})`);
@@ -142,25 +148,28 @@ async function loadModels() {
     S.fileset = await FilesetResolver.forVisionTasks(new URL('./vendor/mediapipe/wasm', import.meta.url).href);
     const detOpts = { runningMode: 'VIDEO', scoreThreshold: 0.4, maxResults: 8 };
     const r1 = loadRow('Object detector, EfficientDet-Lite0');
+    const r2 = loadRow('Scene segmenter, DeepLab v3');
+    const r3 = loadRow('Object detector, 8-bit version');
+    const r4 = loadRow('Recorded voice');
     const b1 = await fetchBytes('models/efficientdet_lite0_f32.tflite', r1.set);
     S.modelBytes.det = b1.length;
     S.det32 = await create('det', ObjectDetector, b1, detOpts);
-    r1.ok(`ready on the ${S.delegate.det === 'GPU' ? 'graphics chip' : 'processor'}`);
-    const r2 = loadRow('Scene segmenter, DeepLab v3');
+    r1.ok(`${mb(b1.length)}, runs on the ${where('det')}`);
     const b2 = await fetchBytes('models/deeplab_v3.tflite', r2.set);
     S.seg = await create('seg', ImageSegmenter, b2, { runningMode: 'VIDEO', outputCategoryMask: true, outputConfidenceMasks: false });
     S.segLabels = S.seg.getLabels();
-    r2.ok(`ready on the ${S.delegate.seg === 'GPU' ? 'graphics chip' : 'processor'}`);
+    r2.ok(`${mb(b2.length)}, runs on the ${where('seg')}`);
     S.segColour = classColours(S.segLabels);
     // the same detector stored as 8-bit integers: a third of the size. On the processor it stalled the page
     // (about 1 frame a second in our tests), so it runs on the graphics chip like the full model.
-    const r3 = loadRow('Object detector, 8-bit version');
     try {
       const b3 = await fetchBytes('models/efficientdet_lite0_int8.tflite', r3.set);
       S.modelBytes.det8 = b3.length;
       S.det8 = await create('det8', ObjectDetector, b3, detOpts);
-      r3.ok(`ready on the ${S.delegate.det8 === 'GPU' ? 'graphics chip' : 'processor'}`);
-    } catch (e) { S.errors.push(String(e)); r3.bad('not available, the full model is used'); $('t-int8').disabled = true; }
+      r3.ok(`${mb(b3.length)}, runs on the ${where('det8')}`);
+    } catch (e) { S.errors.push(String(e)); r3.bad('Not available, the full model is used'); $('t-int8').disabled = true; }
+    const n = await loadClips(r4.set);
+    if (n) r4.ok(`${n} phrases, played from this laptop`); else r4.bad('Not found, the built-in voice is used');
     go.disabled = false; go.textContent = 'Start camera and voice';
   } catch (e) {
     S.errors.push(String(e)); console.error(e);
@@ -207,14 +216,77 @@ function pickVoice() {
 }
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.addEventListener('voiceschanged', pickVoice); }
 
+// Recorded voice: phrase pieces recorded once with ElevenLabs and shipped in audio/, so speech works offline.
+// A sentence is spoken with the recording only if every part of it is a recorded piece
+// ("Person" + "straight ahead" + "about 2 metres"); otherwise the built-in voice says the whole sentence.
+const CLIP_GAP = 0.05; // seconds of silence between joined pieces
+const clipKey = (s) => s.toLowerCase().split(/\s+/).map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter(Boolean).join(' ');
+async function loadClips(onP) {
+  S.clips = new Map(); S.clipMaxWords = 0;
+  try {
+    const res = await fetch('audio/clips.json'); if (!res.ok) return 0;
+    const list = await res.json();
+    S.ac = S.ac || new (window.AudioContext || window.webkitAudioContext)(); // stays paused until Start is pressed
+    let done = 0;
+    await Promise.all(list.map(async ({ text, file }) => {
+      const r = await fetch(`audio/${file}`); if (!r.ok) return;
+      const buf = await S.ac.decodeAudioData(await r.arrayBuffer());
+      const k = clipKey(text); S.clips.set(k, buf); S.clipMaxWords = Math.max(S.clipMaxWords, k.split(' ').length);
+      onP(++done / list.length);
+    }));
+  } catch (e) { S.errors.push('clips: ' + e); console.warn(e); }
+  return S.clips.size;
+}
+function clipCover(text) {
+  if (!S.clips || !S.clips.size) return null;
+  const w = clipKey(text).split(' '), out = [];
+  for (let i = 0; i < w.length;) {
+    let hit = 0;
+    for (let L = Math.min(S.clipMaxWords, w.length - i); L > 0; L--) {
+      const b = S.clips.get(w.slice(i, i + L).join(' '));
+      if (b) { out.push(b); hit = L; break; }
+    }
+    if (!hit) return null;
+    i += hit;
+  }
+  return out;
+}
+function stopSpeech() {
+  for (const s of S.clipSrc || []) { try { s.stop(); } catch {} }
+  S.clipSrc = []; S.clipEnd = 0;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  speakingUntil(0);
+}
+const isSpeaking = () => (S.ac && S.clipEnd > S.ac.currentTime) || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending));
+// the level meter on the yellow tile moves while something is being said
+function speakingUntil(ms) {
+  clearTimeout(S.meterT); const el = $('says');
+  if (ms <= 0) { el.classList.remove('speaking'); return; }
+  el.classList.add('speaking'); S.meterT = setTimeout(() => el.classList.remove('speaking'), ms);
+}
 function speak(text, interrupt) {
-  if (!S.voiceOn || !('speechSynthesis' in window)) return true;
-  const busy = speechSynthesis.speaking || speechSynthesis.pending;
-  if (busy && !interrupt && performance.now() - S.lastSay < 8000) return false;
-  if (busy) speechSynthesis.cancel();
+  if (!S.voiceOn) return true;
+  if (isSpeaking() && !interrupt && performance.now() - S.lastSay < 8000) return false;
+  stopSpeech();
+  const pieces = clipCover(text);
+  // kept for checking which sentences still fall back to the built-in voice (window.DRISHTI.voiceLog)
+  (S.voiceLog = S.voiceLog || []).push([pieces && S.ac ? 'recorded' : 'built-in', text]); if (S.voiceLog.length > 50) S.voiceLog.shift();
+  if (pieces && S.ac) {
+    let t = S.ac.currentTime + 0.03; S.clipSrc = [];
+    for (const b of pieces) {
+      const s = S.ac.createBufferSource(); s.buffer = b; s.connect(S.ac.destination); s.start(t);
+      S.clipSrc.push(s); t += b.duration + CLIP_GAP;
+    }
+    S.clipEnd = t; speakingUntil((t - S.ac.currentTime) * 1000); return true;
+  }
+  if (!('speechSynthesis' in window)) return true;
   const u = new SpeechSynthesisUtterance(text);
   if (S.voice) { u.voice = S.voice; u.lang = S.voice.lang; } else u.lang = 'en-IN';
-  u.rate = 1.05; speechSynthesis.speak(u); return true;
+  u.rate = 1.05;
+  const id = S.speechId = (S.speechId || 0) + 1; // a cancelled sentence ends late; it must not stop the meter for the next one
+  u.onstart = () => { if (id === S.speechId) speakingUntil(60000); };
+  u.onend = u.onerror = () => { if (id === S.speechId) speakingUntil(0); };
+  speechSynthesis.speak(u); return true;
 }
 // interrupt: cut off whatever is being said. alert: show as a warning.
 function say(text, o = {}) {
@@ -303,7 +375,7 @@ function runDetection(now) {
   S.detMs = ema(S.detMs, performance.now() - t0, 0.2);
   S.detMsBy[key] = ema(S.detMsBy[key], performance.now() - t0, 0.2);
   S.detRuns = (S.detRuns || 0) + 1;
-  if (S.detRuns % 6 === 0) { // every 6th run: also detect on the uncorrected frame, to show what the boost adds
+  if (S.detRuns % 6 === 1) { // every 6th run: also detect on the uncorrected frame, to show what the boost adds
     thumbRaw.drawImage(rawBig.c, 0, 0, 96, 54); thumbFix.drawImage(inp.c, 0, 0, 96, 54);
     if (S.boost) {
       half.x.drawImage(rawBig.c, 0, 0, W / 2, H / 2); rawSmall.x.drawImage(half.c, 0, 0, IW, IH);
@@ -452,7 +524,8 @@ function runSegmentation(now) {
   if (frac > 0.3) { S.pathB++; S.pathC = 0; } else if (frac < 0.15) { S.pathC++; S.pathB = 0; } else { S.pathB = 0; S.pathC = 0; }
   if (!S.blocked && S.pathB >= 3) {
     S.blocked = true; S.blockName = domName;
-    earconStop(); say(`Stop. ${cap(article(domName))} ${domName} is in your path.`, { interrupt: true, alert: true });
+    const what = dom ? `${cap(article(domName))} ${domName}` : 'Something';
+    earconStop(); say(`Stop. ${what} is in your path.`, { interrupt: true, alert: true });
   } else if (S.blocked && S.pathC >= 3) {
     S.blocked = false; say('Path clear.', { interrupt: true });
   }
@@ -473,16 +546,20 @@ function zonePath(x, w, h) {
 
 function drawOverlays(now) {
   const x = view.x;
+  // the canvas is drawn at 1280 wide but shown smaller; scale text up so it keeps the same size on screen
+  const s = clamp(W / (view.c.clientWidth || W), 1, 1.8);
+  const tagEl = $('view-tag');
+  const tagR = tagEl.hidden ? null : { x: tagEl.offsetLeft * s, y: tagEl.offsetTop * s, w: tagEl.offsetWidth * s, h: tagEl.offsetHeight * s };
   if (S.segReady && (S.aiView || S.walk)) { x.imageSmoothingEnabled = true; x.drawImage(segOv.c, 0, 0, W, H); }
   if (S.segReady && S.walk) {
     zonePath(x, W, H);
     x.lineWidth = 3; x.setLineDash(S.blocked ? [] : [12, 10]);
     x.strokeStyle = S.blocked ? '#ff6b4a' : 'rgba(255,210,31,.7)'; x.stroke(); x.setLineDash([]);
     const label = S.blocked ? `Walking path blocked by ${S.blockName}` : 'Walking path clear';
-    x.font = '700 17px Atkinson'; const tw = x.measureText(label).width + 22;
-    const ly = H - 44; // inside the bottom of the zone, clear of object labels
-    x.fillStyle = S.blocked ? '#ff6b4a' : 'rgba(27,26,16,.82)'; x.beginPath(); x.roundRect(W / 2 - tw / 2, ly, tw, 30, 15); x.fill();
-    x.fillStyle = S.blocked ? '#1b1a10' : '#ffd21f'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(label, W / 2, ly + 16); x.textAlign = 'left';
+    x.font = `700 ${Math.round(17 * s)}px Atkinson`; const tw = x.measureText(label).width + 22 * s, lh = 30 * s;
+    const ly = H - lh - 14 * s; // inside the bottom of the zone, clear of object labels
+    x.fillStyle = S.blocked ? '#ff6b4a' : 'rgba(27,26,16,.82)'; x.beginPath(); x.roundRect(W / 2 - tw / 2, ly, tw, lh, lh / 2); x.fill();
+    x.fillStyle = S.blocked ? '#1b1a10' : '#ffd21f'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(label, W / 2, ly + lh / 2 + s); x.textAlign = 'left';
   }
   const target = S.mode === 'find' ? findTarget(now) : null;
   if (S.mode === 'find') {
@@ -495,22 +572,33 @@ function drawOverlays(now) {
     const isT = t === target, faint = S.mode === 'find' && !isT;
     const bx = t.box.x * k, by = t.box.y * k, bw = t.box.w * k, bh = t.box.h * k;
     x.globalAlpha = faint ? 0.32 : t.stable ? 1 : 0.55;
-    x.lineWidth = isT ? 6 : 3; x.strokeStyle = '#ffd21f';
-    x.beginPath(); x.roundRect(bx, by, bw, bh, 10); x.stroke();
+    // a thin dark edge under the yellow keeps the box visible on bright, pale scenes
+    x.beginPath(); x.roundRect(bx, by, bw, bh, 10);
+    x.lineWidth = (isT ? 6 : 3) + 3; x.strokeStyle = 'rgba(20,22,24,.45)'; x.stroke();
+    x.lineWidth = isT ? 6 : 3; x.strokeStyle = '#ffd21f'; x.stroke();
     if (isT) {
       x.strokeStyle = 'rgba(255,210,31,.8)'; x.lineWidth = 2;
       x.beginPath(); x.moveTo(W / 2, by + bh / 2); x.lineTo(bx + bw / 2, by + bh / 2); x.stroke();
     }
-    const name = nameOf(t.label), dist = distShort(t.dist);
-    x.font = '700 20px Atkinson'; const w1 = x.measureText(name).width;
-    x.font = '400 18px Atkinson'; const w2 = dist ? x.measureText(dist).width + 12 : 0;
-    const tw = w1 + w2 + 24, th = 34;
-    let ty = by - th - 6; if (ty < 6) ty = by + 6;
-    const tx = clamp(bx, 6, W - tw - 6);
-    x.fillStyle = '#1b1a10'; x.beginPath(); x.roundRect(tx, ty, tw, th, 8); x.fill();
-    x.textBaseline = 'middle';
-    x.font = '700 20px Atkinson'; x.fillStyle = '#ffd21f'; x.fillText(name, tx + 12, ty + th / 2 + 1);
-    if (dist) { x.font = '400 18px Atkinson'; x.fillStyle = '#f3f2ec'; x.fillText(dist, tx + 12 + w1 + 12, ty + th / 2 + 1); }
+    // label: a yellow tile with dark ink, like the spoken-text tile, readable from the back of a room
+    const name = cap(nameOf(t.label)), dist = distShort(t.dist);
+    const f1 = `700 ${Math.round(18 * s)}px Atkinson`, f2 = `400 ${Math.round(16 * s)}px Atkinson`, pad = 11 * s;
+    x.font = f1; const w1 = x.measureText(name).width;
+    x.font = f2; const w2 = dist ? x.measureText(dist).width + 2 * pad : 0;
+    const tw = w1 + w2 + 2 * pad, th = 30 * s, m = 5 * s;
+    let ty = by - th - m; if (ty < m) ty = by + m;
+    const tx = clamp(bx, m, W - tw - m);
+    // never hide under the tag in the top-left corner
+    if (tagR && tx < tagR.x + tagR.w + m && ty < tagR.y + tagR.h + m) ty = Math.max(ty, tagR.y + tagR.h + m);
+    x.shadowColor = 'rgba(0,0,0,.35)'; x.shadowBlur = 10; x.shadowOffsetY = 3;
+    x.fillStyle = '#ffd21f'; x.beginPath(); x.roundRect(tx, ty, tw, th, 7 * s); x.fill();
+    x.shadowColor = 'transparent'; x.shadowBlur = 0; x.shadowOffsetY = 0;
+    x.textBaseline = 'middle'; x.fillStyle = '#1b1a10';
+    x.font = f1; x.fillText(name, tx + pad, ty + th / 2 + s);
+    if (dist) {
+      x.fillStyle = 'rgba(27,26,16,.3)'; x.fillRect(tx + pad + w1 + pad - s, ty + 8 * s, 1.5 * s, th - 16 * s);
+      x.font = f2; x.fillStyle = '#4a3f05'; x.fillText(dist, tx + w1 + 3 * pad, ty + th / 2 + s);
+    }
     x.globalAlpha = 1;
   }
 }
@@ -532,12 +620,6 @@ function updatePanels() {
   $('st-fps').textContent = S.fps ? Math.round(S.fps) : '–';
   $('d-ms').textContent = S.detMs ? Math.round(S.detMs) : '–';
   $('d-n').textContent = st.length;
-  const list = $('d-list'); list.replaceChildren();
-  for (const t of st.slice(0, 6)) {
-    const li = document.createElement('li'); const b = document.createElement('b'); b.textContent = nameOf(t.label);
-    const s = document.createElement('span'); s.textContent = distShort(t.dist) || '–'; li.append(b, s); list.append(li);
-  }
-  if (!st.length) { const li = document.createElement('li'); li.textContent = 'Nothing recognised yet'; list.append(li); }
   $('s-ms').textContent = S.segMs ? Math.round(S.segMs) : '–';
   const p = $('s-path');
   if (!S.walk) { p.textContent = 'Off'; p.className = 'path off'; $('s-path-sub').textContent = 'walking path, press W'; }
@@ -551,7 +633,7 @@ function updatePanels() {
   $('d-prec').textContent = useInt8 ? '8-bit model' : 'full precision';
   updateLegend();
   $('l-lum').textContent = Math.round(S.lum.mean);
-  $('l-cmp').textContent = S.boost && S.cmpRaw != null ? `${S.cmpRaw} → ${S.cmpFix}` : 'Not needed';
+  $('l-cmp').textContent = !S.boost ? 'Boost off' : S.cmpRaw != null ? `${S.cmpRaw} → ${S.cmpFix}` : 'Measuring';
   const tag = $('view-tag');
   tag.textContent = (S.dark ? 'Simulated dark room' : S.camLabel === 'test video' ? 'Test video, not the camera' : 'Camera view') + (S.boost ? `, low-light boost ×${S.gain.toFixed(1)}` : '');
   tag.classList.toggle('boosted', S.boost);
@@ -617,7 +699,7 @@ function describe() {
     const near = st.filter((t) => t.dist != null).sort((a, b) => a.dist - b.dist)[0];
     if (near) parts.push(`The closest is the ${nameOf(near.label)}, ${DIR[clockOf(near)]}, ${distWords(near.dist)}.`);
   }
-  if (S.segReady && S.walk) parts.push(S.blocked ? `Your path is blocked by ${article(S.blockName)} ${S.blockName}.` : 'The path ahead is clear.');
+  if (S.segReady && S.walk) parts.push(!S.blocked ? 'The path ahead is clear.' : S.blockName === 'something' ? 'Something is blocking your path.' : `Your path is blocked by ${article(S.blockName)} ${S.blockName}.`);
   if (S.boost && S.gain > 2) parts.push('It is dark, so I am brightening the image.');
   say(parts.join(' '), { interrupt: true });
 }
@@ -646,7 +728,7 @@ function updateNet() {
   if (running) say(off ? 'Internet is off. I am still working.' : 'Back online. Nothing is sent anywhere.', { interrupt: !off });
 }
 addEventListener('online', updateNet); addEventListener('offline', updateNet);
-function setVoice(on) { S.voiceOn = on; $('t-voice').checked = on; if (!on && 'speechSynthesis' in window) speechSynthesis.cancel(); }
+function setVoice(on) { S.voiceOn = on; $('t-voice').checked = on; if (!on) stopSpeech(); }
 
 $('m-explore').addEventListener('click', () => setMode('explore'));
 $('m-find').addEventListener('click', () => setMode('find'));
@@ -675,7 +757,8 @@ $('go').addEventListener('click', async () => {
   const go = $('go');
   go.disabled = true; go.textContent = 'Starting the camera';
   try {
-    S.ac = new (window.AudioContext || window.webkitAudioContext)();
+    S.ac = S.ac || new (window.AudioContext || window.webkitAudioContext)();
+    await S.ac.resume(); // browsers only allow sound after a click
     await startCamera();
     updateWhere(); $('st-dot').classList.add('live');
     $('start').classList.add('gone');
@@ -689,14 +772,17 @@ $('go').addEventListener('click', async () => {
   }
 });
 
-// keep the camera frame exactly 16:9 and as large as its box allows
-function fitFrame() {
-  const box = $('view-box').getBoundingClientRect(), f = $('frame');
-  if (matchMedia('(max-width: 900px)').matches) { f.style.width = ''; return; }
-  const w = Math.min(box.width, box.height * 16 / 9);
-  f.style.width = `${Math.floor(w)}px`;
+// the camera frame is exactly 16:9 and as tall as the stage allows; the side panel takes the rest of the width.
+// The proof strip below reads the same two widths, so its columns line up with the camera and the panel.
+const MIN_SIDE = 330;
+function layout() {
+  const app = $('app'), stage = $('stage');
+  if (matchMedia('(max-width: 900px)').matches) { app.style.removeProperty('--cam-w'); return; }
+  const r = stage.getBoundingClientRect(), gap = parseFloat(getComputedStyle(stage).columnGap) || 0;
+  const cam = Math.floor(Math.min(r.width - gap - MIN_SIDE, r.height * 16 / 9));
+  app.style.setProperty('--cam-w', `${Math.max(320, cam)}px`);
 }
-new ResizeObserver(fitFrame).observe($('view-box'));
+new ResizeObserver(layout).observe($('stage'));
 
 document.fonts.load('700 20px Atkinson').catch(() => {});
 document.fonts.load('400 18px Atkinson').catch(() => {});

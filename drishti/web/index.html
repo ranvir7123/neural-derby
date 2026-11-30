@@ -7,11 +7,11 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="app">
+<div class="app" id="app">
   <header class="top">
     <div class="brand">
       <span class="word">Drishti</span>
-      <span class="what">A vision assistant for blind and low-vision people that runs entirely on this laptop</span>
+      <span class="what">On-device vision assistant for blind and low-vision people</span>
     </div>
     <div class="status" aria-live="off">
       <span class="dot" id="st-dot"></span>
@@ -23,7 +23,7 @@
     </div>
   </header>
 
-  <main class="stage">
+  <main class="stage" id="stage">
     <div class="view" id="view-box">
       <div class="frame" id="frame">
         <canvas id="view" width="1280" height="720"></canvas>
@@ -36,66 +36,90 @@
     </div>
 
     <aside class="side">
-      <section class="says" aria-live="polite">
-        <div class="says-label">Drishti says</div>
+      <section class="says" id="says" aria-live="polite">
+        <div class="says-head">
+          <span class="says-label">Drishti says</span>
+          <span class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
         <p class="says-now" id="says-now">Waiting for the camera</p>
         <ol class="says-log" id="says-log"></ol>
       </section>
 
       <section class="controls">
         <div class="seg" role="tablist" aria-label="Mode">
-          <button role="tab" id="m-explore" class="on">Explore<kbd>E</kbd></button>
-          <button role="tab" id="m-find">Find an object<kbd>F</kbd></button>
+          <button role="tab" id="m-explore" class="on" aria-selected="true">Explore<kbd>E</kbd></button>
+          <button role="tab" id="m-find" aria-selected="false">Find an object<kbd>F</kbd></button>
         </div>
         <div class="find" id="find">
           <div class="find-label">What should I look for?</div>
           <div class="chips" id="chips"></div>
         </div>
-        <div class="toggles">
-          <label class="tg"><input type="checkbox" id="t-walk"><span>Walking mode</span><kbd>W</kbd></label>
-          <label class="tg"><input type="checkbox" id="t-ai"><span>AI view</span><kbd>A</kbd></label>
-          <label class="tg"><input type="checkbox" id="t-boost" checked><span>Low-light boost</span><kbd>B</kbd></label>
-          <label class="tg"><input type="checkbox" id="t-dark"><span>Dark room</span><kbd>D</kbd></label>
-          <label class="tg"><input type="checkbox" id="t-int8"><span>8-bit model</span><kbd>M</kbd></label>
-          <label class="tg"><input type="checkbox" id="t-voice" checked><span>Voice</span><kbd>V</kbd></label>
+        <div class="groups">
+          <fieldset class="group">
+            <legend>For the user</legend>
+            <label class="tg"><input type="checkbox" id="t-walk"><span>Walking mode</span><kbd>W</kbd></label>
+            <label class="tg"><input type="checkbox" id="t-boost" checked><span>Low-light boost</span><kbd>B</kbd></label>
+            <label class="tg"><input type="checkbox" id="t-voice" checked><span>Voice</span><kbd>V</kbd></label>
+          </fieldset>
+          <fieldset class="group">
+            <legend>Show the AI</legend>
+            <label class="tg"><input type="checkbox" id="t-ai"><span>AI view</span><kbd>A</kbd></label>
+            <label class="tg"><input type="checkbox" id="t-dark"><span>Dark room</span><kbd>D</kbd></label>
+            <label class="tg"><input type="checkbox" id="t-int8"><span>8-bit model</span><kbd>M</kbd></label>
+          </fieldset>
         </div>
-        <div class="hint">Press <kbd>Space</kbd> to describe the scene</div>
+        <div class="hint">Press <kbd>Space</kbd> to describe the whole scene</div>
       </section>
     </aside>
   </main>
 
   <footer class="proof">
     <section class="col">
-      <h2>Detection</h2>
-      <div class="sub">EfficientDet-Lite0 · 80 object types</div>
-      <div class="nums"><div><b id="d-ms">–</b><span>ms per frame</span></div><div><b id="d-n">0</b><span>objects</span></div><div><b id="d-mb">–</b><span id="d-prec">full precision</span></div></div>
-      <ul class="objs" id="d-list"></ul>
-    </section>
-    <section class="col">
-      <h2>Segmentation</h2>
-      <div class="sub">DeepLab v3 · every pixel labelled</div>
-      <div class="segrow">
-        <canvas id="s-map" width="192" height="108"></canvas>
-        <div class="nums col1"><div><b id="s-ms">–</b><span>ms per frame</span></div><div><b id="s-path" class="path">–</b><span id="s-path-sub">walking path</span></div></div>
+      <div class="col-head"><h2>Detection</h2><span class="sub">EfficientDet-Lite0, 80 object types</span></div>
+      <div class="nums">
+        <div><b id="d-ms">–</b><span>ms per run</span></div>
+        <div><b id="d-n">0</b><span>objects now</span></div>
+        <div><b id="d-mb">–</b><span id="d-prec">full precision</span></div>
       </div>
     </section>
     <section class="col">
-      <h2>Low light</h2>
-      <div class="sub">Dark frames are brightened before the models see them</div>
+      <div class="col-head"><h2>Segmentation</h2><span class="sub">DeepLab v3, every pixel labelled</span></div>
       <div class="segrow">
-        <div class="pair"><canvas id="l-raw" width="96" height="54"></canvas><canvas id="l-fix" width="96" height="54"></canvas></div>
-        <div class="nums col1"><div><b id="l-lum">–</b><span>scene brightness, 0 to 255</span></div><div><b id="l-cmp">–</b><span>objects found, raw → boosted</span></div></div>
+        <canvas id="s-map" width="192" height="108"></canvas>
+        <div class="nums">
+          <div><b id="s-ms">–</b><span>ms per run</span></div>
+          <div><b id="s-path" class="path">–</b><span id="s-path-sub">walking path</span></div>
+        </div>
+      </div>
+    </section>
+    <section class="col">
+      <div class="col-head"><h2>Low light</h2><span class="sub">Brightened before the models see it</span></div>
+      <div class="segrow">
+        <div class="pair">
+          <figure><canvas id="l-raw" width="96" height="54"></canvas><figcaption>Raw</figcaption></figure>
+          <figure><canvas id="l-fix" width="96" height="54"></canvas><figcaption>Boosted</figcaption></figure>
+        </div>
+        <div class="nums">
+          <div><b id="l-lum">–</b><span>brightness, 0–255</span></div>
+          <div><b id="l-cmp">–</b><span>objects, raw → boosted</span></div>
+        </div>
       </div>
     </section>
   </footer>
 
   <div class="start" id="start">
     <div class="start-in">
-      <div class="start-word">Drishti</div>
-      <p>Points the camera at the world and tells you, out loud, what is around you, where it is and how far away. Finds things you ask for. Warns you when something blocks your path. Works in dim light. No internet needed.</p>
-      <p class="start-keys">Keys once it starts: <kbd>Space</kbd> describe · <kbd>E</kbd> explore · <kbd>F</kbd> find · <kbd>W</kbd> walking · <kbd>A</kbd> AI view</p>
-      <ul class="load" id="load"></ul>
-      <button id="go" disabled>Loading models</button>
+      <div class="start-copy">
+        <div class="start-word">Drishti</div>
+        <p class="start-lede">Tells a blind or low-vision person, out loud, what is around them, where it is and how far away. Finds things they ask for. Warns when something blocks the path. Works in dim light.</p>
+        <p class="start-claim">Runs entirely on this laptop. No internet, nothing uploaded.</p>
+        <button id="go" disabled>Loading models</button>
+        <p class="start-keys"><span class="k-lead">Once it starts</span><span><kbd>Space</kbd>describe</span><span><kbd>E</kbd>explore</span><span><kbd>F</kbd>find</span><span><kbd>W</kbd>walking</span><span><kbd>A</kbd>AI view</span></p>
+      </div>
+      <div class="start-tile">
+        <div class="start-tile-label">Loading onto this laptop</div>
+        <ul class="load" id="load"></ul>
+      </div>
     </div>
   </div>
 </div>
