@@ -62,6 +62,7 @@ const S = {
   lastSay: 0, recent: new Map(), blocked: false, pathB: 0, pathC: 0, blockName: '', pathFrac: 0, segReady: false,
   findLastSay: 0, findLost: 0, findSeen: false, lastBeep: 0,
   cmpRaw: null, cmpFix: null, ts: {},
+  walk: false, aiView: false, int8: false, detMsBy: {}, modelBytes: {}, segShare: [],
 };
 window.DRISHTI = S;
 
@@ -89,6 +90,18 @@ function ts(key) {
   const t = Math.max(now, (S.ts[key] || 0) + 1); S.ts[key] = t; return t;
 }
 
+// AI view colours for the 21 DeepLab classes: one hue per kind, people in blue so they stand out from the yellow boxes
+const CLASS_RGB = {
+  person: [86, 168, 255], chair: [120, 200, 120], sofa: [176, 140, 220], couch: [176, 140, 220], 'dining table': [232, 150, 90], diningtable: [232, 150, 90],
+  'potted plant': [70, 170, 110], pottedplant: [70, 170, 110], tv: [230, 110, 150], tvmonitor: [230, 110, 150], bottle: [240, 96, 80],
+  cat: [214, 160, 200], dog: [200, 150, 110], bird: [150, 210, 200], horse: [180, 130, 90], sheep: [220, 220, 200], cow: [160, 120, 100],
+  bicycle: [250, 190, 90], motorbike: [250, 160, 60], car: [120, 220, 230], bus: [255, 140, 100], train: [150, 150, 230], boat: [90, 140, 220], aeroplane: [170, 190, 255],
+};
+function classColours(labels) {
+  return labels.map((l, i) => CLASS_RGB[l] || [100 + (i * 53) % 140, 100 + (i * 97) % 140, 100 + (i * 31) % 140]);
+}
+const rgbCss = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+
 // ---------- model loading ----------
 const loadList = $('load');
 function loadRow(label) {
@@ -111,8 +124,8 @@ async function fetchBytes(url, onP) {
   const out = new Uint8Array(got); let o = 0; for (const c of chunks) { out.set(c, o); o += c.length; }
   return out;
 }
-async function create(key, Task, buf, opts) {
-  let order = ['GPU', 'CPU'];
+async function create(key, Task, buf, opts, defaultOrder = ['GPU', 'CPU']) {
+  let order = defaultOrder;
   const forced = q.get(key); if (forced) order = [forced, ...order.filter((d) => d !== forced)];
   let last;
   for (const delegate of order) {
@@ -127,15 +140,27 @@ async function loadModels() {
   const go = $('go');
   try {
     S.fileset = await FilesetResolver.forVisionTasks(new URL('./vendor/mediapipe/wasm', import.meta.url).href);
+    const detOpts = { runningMode: 'VIDEO', scoreThreshold: 0.4, maxResults: 8 };
     const r1 = loadRow('Object detector, EfficientDet-Lite0');
     const b1 = await fetchBytes('models/efficientdet_lite0_f32.tflite', r1.set);
-    S.det = await create('det', ObjectDetector, b1, { runningMode: 'VIDEO', scoreThreshold: 0.4, maxResults: 8 });
+    S.modelBytes.det = b1.length;
+    S.det32 = await create('det', ObjectDetector, b1, detOpts);
     r1.ok(`ready on the ${S.delegate.det === 'GPU' ? 'graphics chip' : 'processor'}`);
     const r2 = loadRow('Scene segmenter, DeepLab v3');
     const b2 = await fetchBytes('models/deeplab_v3.tflite', r2.set);
     S.seg = await create('seg', ImageSegmenter, b2, { runningMode: 'VIDEO', outputCategoryMask: true, outputConfidenceMasks: false });
     S.segLabels = S.seg.getLabels();
     r2.ok(`ready on the ${S.delegate.seg === 'GPU' ? 'graphics chip' : 'processor'}`);
+    S.segColour = classColours(S.segLabels);
+    // the same detector stored as 8-bit integers: a third of the size. On the processor it stalled the page
+    // (about 1 frame a second in our tests), so it runs on the graphics chip like the full model.
+    const r3 = loadRow('Object detector, 8-bit version');
+    try {
+      const b3 = await fetchBytes('models/efficientdet_lite0_int8.tflite', r3.set);
+      S.modelBytes.det8 = b3.length;
+      S.det8 = await create('det8', ObjectDetector, b3, detOpts);
+      r3.ok(`ready on the ${S.delegate.det8 === 'GPU' ? 'graphics chip' : 'processor'}`);
+    } catch (e) { S.errors.push(String(e)); r3.bad('not available, the full model is used'); $('t-int8').disabled = true; }
     go.disabled = false; go.textContent = 'Start camera and voice';
   } catch (e) {
     S.errors.push(String(e)); console.error(e);
@@ -272,15 +297,17 @@ function readDetections(res) {
 }
 
 function runDetection(now) {
+  const det = S.int8 && S.det8 ? S.det8 : S.det32, key = det === S.det8 ? 'det8' : 'det';
   const t0 = performance.now();
-  const dets = readDetections(S.det.detectForVideo(inp.c, ts('det')));
+  const dets = readDetections(det.detectForVideo(inp.c, ts(key)));
   S.detMs = ema(S.detMs, performance.now() - t0, 0.2);
+  S.detMsBy[key] = ema(S.detMsBy[key], performance.now() - t0, 0.2);
   S.detRuns = (S.detRuns || 0) + 1;
   if (S.detRuns % 6 === 0) { // every 6th run: also detect on the uncorrected frame, to show what the boost adds
     thumbRaw.drawImage(rawBig.c, 0, 0, 96, 54); thumbFix.drawImage(inp.c, 0, 0, 96, 54);
     if (S.boost) {
       half.x.drawImage(rawBig.c, 0, 0, W / 2, H / 2); rawSmall.x.drawImage(half.c, 0, 0, IW, IH);
-      S.cmpRaw = readDetections(S.det.detectForVideo(rawSmall.c, ts('det'))).length; S.cmpFix = dets.length;
+      S.cmpRaw = readDetections(det.detectForVideo(rawSmall.c, ts(key))).length; S.cmpFix = dets.length;
     } else { S.cmpRaw = S.cmpFix = null; }
   }
   updateTracks(dets, now);
@@ -394,26 +421,33 @@ function runSegmentation(now) {
   if (!mask) { res.close?.(); return; }
   const a = mask.getAsUint8Array(), w = mask.width, h = mask.height;
   S.segMs = ema(S.segMs, performance.now() - t0, 0.2);
-  const z = zoneFor(w, h), nL = S.segLabels.length;
+  const z = zoneFor(w, h), nL = S.segLabels.length, col = S.segColour;
   if (segOv.c.width !== w || segOv.c.height !== h) { segOv.c.width = mapSrc.c.width = w; segOv.c.height = mapSrc.c.height = h; }
   const ov = segOv.x.createImageData(w, h), mp = mapSrc.x.createImageData(w, h);
-  const counts = new Uint32Array(nL); let hit = 0;
+  const inZone = new Uint32Array(nL), all = new Uint32Array(nL); let hit = 0;
+  const ai = S.aiView, walk = S.walk;
   for (let i = 0; i < a.length; i++) {
-    const c = a[i], o = i * 4, inZ = z.m[i];
+    const c = a[i], o = i * 4;
     if (c > 0 && c < nL) {
-      if (inZ) { hit++; counts[c]++; ov.data[o] = 255; ov.data[o + 1] = 210; ov.data[o + 2] = 31; ov.data[o + 3] = 125; }
-      else { ov.data[o] = 243; ov.data[o + 1] = 242; ov.data[o + 2] = 236; ov.data[o + 3] = 30; }
-      if (inZ) { mp.data[o] = 255; mp.data[o + 1] = 210; mp.data[o + 2] = 31; }
-      else { const v = 92 + ((c * 37) % 110); mp.data[o] = v; mp.data[o + 1] = v + 2; mp.data[o + 2] = v + 6; }
+      all[c]++;
+      const inZ = z.m[i]; if (inZ) { hit++; inZone[c]++; }
+      const rgb = col[c];
+      mp.data[o] = rgb[0]; mp.data[o + 1] = rgb[1]; mp.data[o + 2] = rgb[2];
+      if (ai) { ov.data[o] = rgb[0]; ov.data[o + 1] = rgb[1]; ov.data[o + 2] = rgb[2]; ov.data[o + 3] = 125; }
+      else if (walk && inZ) { ov.data[o] = 255; ov.data[o + 1] = 210; ov.data[o + 2] = 31; ov.data[o + 3] = 125; }
     } else { mp.data[o] = 29; mp.data[o + 1] = 32; mp.data[o + 2] = 35; }
     mp.data[o + 3] = 255;
   }
   res.close();
   segOv.x.putImageData(ov, 0, 0); mapSrc.x.putImageData(mp, 0, 0);
+  S.segShare = [];
+  for (let c = 1; c < nL; c++) if (all[c] / a.length >= 0.005) S.segShare.push({ c, f: all[c] / a.length });
+  S.segShare.sort((p, q2) => q2.f - p.f);
   drawMap();
   S.segReady = true;
   const frac = hit / z.n; S.pathFrac = frac;
-  let dom = 0; for (let c = 1; c < nL; c++) if (counts[c] > counts[dom]) dom = c;
+  if (!walk) { S.blocked = false; S.pathB = S.pathC = 0; return; } // the path check only matters while walking
+  let dom = 0; for (let c = 1; c < nL; c++) if (inZone[c] > inZone[dom]) dom = c;
   const domName = dom ? nameOf(S.segLabels[dom]) : 'something';
   if (frac > 0.3) { S.pathB++; S.pathC = 0; } else if (frac < 0.15) { S.pathC++; S.pathB = 0; } else { S.pathB = 0; S.pathC = 0; }
   if (!S.blocked && S.pathB >= 3) {
@@ -427,6 +461,7 @@ function runSegmentation(now) {
 function drawMap() {
   const x = map.x, w = map.c.width, h = map.c.height;
   x.imageSmoothingEnabled = false; x.drawImage(mapSrc.c, 0, 0, w, h);
+  if (!S.walk) return;
   zonePath(x, w, h); x.strokeStyle = S.blocked ? '#ff6b4a' : 'rgba(255,210,31,.8)'; x.lineWidth = 1.5; x.setLineDash([]); x.stroke();
 }
 function zonePath(x, w, h) {
@@ -438,8 +473,8 @@ function zonePath(x, w, h) {
 
 function drawOverlays(now) {
   const x = view.x;
-  if (S.segReady) {
-    x.imageSmoothingEnabled = true; x.drawImage(segOv.c, 0, 0, W, H);
+  if (S.segReady && (S.aiView || S.walk)) { x.imageSmoothingEnabled = true; x.drawImage(segOv.c, 0, 0, W, H); }
+  if (S.segReady && S.walk) {
     zonePath(x, W, H);
     x.lineWidth = 3; x.setLineDash(S.blocked ? [] : [12, 10]);
     x.strokeStyle = S.blocked ? '#ff6b4a' : 'rgba(255,210,31,.7)'; x.stroke(); x.setLineDash([]);
@@ -481,6 +516,17 @@ function drawOverlays(now) {
 }
 
 // ---------- panels ----------
+function updateLegend() {
+  const lg = $('legend'); lg.hidden = !S.aiView || !S.segReady; if (lg.hidden) return;
+  const ul = $('legend-list'); ul.replaceChildren();
+  for (const { c, f } of S.segShare.slice(0, 5)) {
+    const li = document.createElement('li'), sw = document.createElement('i'), n = document.createElement('b'), pc = document.createElement('span');
+    sw.style.background = rgbCss(S.segColour[c]); n.textContent = cap(nameOf(S.segLabels[c])); n.style.fontWeight = 400;
+    pc.textContent = `${Math.max(1, Math.round(f * 100))}%`; li.append(sw, n, pc); ul.append(li);
+  }
+  if (!S.segShare.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = 'Only background: no known objects'; ul.append(li); }
+}
+
 function updatePanels() {
   const st = S.tracks.filter((t) => (t.stable && t.miss < 3) || t.miss === 0).sort((a, b) => (a.dist ?? 99) - (b.dist ?? 99));
   $('st-fps').textContent = S.fps ? Math.round(S.fps) : '–';
@@ -494,8 +540,16 @@ function updatePanels() {
   if (!st.length) { const li = document.createElement('li'); li.textContent = 'Nothing recognised yet'; list.append(li); }
   $('s-ms').textContent = S.segMs ? Math.round(S.segMs) : '–';
   const p = $('s-path');
-  p.textContent = !S.segReady ? '–' : S.blocked ? `Blocked by ${S.blockName}` : 'Clear';
-  p.className = 'path ' + (!S.segReady ? '' : S.blocked ? 'blocked' : 'clear');
+  if (!S.walk) { p.textContent = 'Off'; p.className = 'path off'; $('s-path-sub').textContent = 'walking path, press W'; }
+  else {
+    p.textContent = !S.segReady ? '–' : S.blocked ? `Blocked by ${S.blockName}` : 'Clear';
+    p.className = 'path ' + (!S.segReady ? '' : S.blocked ? 'blocked' : 'clear');
+    $('s-path-sub').textContent = 'walking path';
+  }
+  const useInt8 = S.int8 && S.det8, bytes = useInt8 ? S.modelBytes.det8 : S.modelBytes.det;
+  $('d-mb').textContent = bytes ? `${(bytes / 1e6).toFixed(1)} MB` : '–';
+  $('d-prec').textContent = useInt8 ? '8-bit model' : 'full precision';
+  updateLegend();
   $('l-lum').textContent = Math.round(S.lum.mean);
   $('l-cmp').textContent = S.boost && S.cmpRaw != null ? `${S.cmpRaw} → ${S.cmpFix}` : 'Not needed';
   const tag = $('view-tag');
@@ -518,7 +572,8 @@ function frame(now) {
     drawCamera(); mark('camera');
     if (S.frameNo % 10 === 1 || S.sampleNow) { S.sampleNow = false; sampleLight(); mark('light'); }
     // at most one model per frame, on a timer, so the video stays smooth on slower graphics chips
-    if (now - (S.lastDet || 0) >= DET_EVERY) { S.lastDet = now; runDetection(now); mark('detect'); }
+    // a slow model runs less often (at most half the time), so the video never stalls
+    if (now - (S.lastDet || 0) >= Math.max(DET_EVERY, (S.detMs || 0) * 2)) { S.lastDet = now; runDetection(now); mark('detect'); }
     else if (now - (S.lastSeg || 0) >= SEG_EVERY) { S.lastSeg = now; runSegmentation(now); mark('segment'); }
     drawOverlays(now); mark('overlay');
     findBeeps(now);
@@ -562,13 +617,35 @@ function describe() {
     const near = st.filter((t) => t.dist != null).sort((a, b) => a.dist - b.dist)[0];
     if (near) parts.push(`The closest is the ${nameOf(near.label)}, ${DIR[clockOf(near)]}, ${distWords(near.dist)}.`);
   }
-  if (S.segReady) parts.push(S.blocked ? `Your path is blocked by ${article(S.blockName)} ${S.blockName}.` : 'The path ahead is clear.');
+  if (S.segReady && S.walk) parts.push(S.blocked ? `Your path is blocked by ${article(S.blockName)} ${S.blockName}.` : 'The path ahead is clear.');
   if (S.boost && S.gain > 2) parts.push('It is dark, so I am brightening the image.');
   say(parts.join(' '), { interrupt: true });
 }
 
 function setBoost(on) { S.boostWanted = on; $('t-boost').checked = on; if (!on) S.boost = false; S.sampleNow = true; }
 function setDark(on) { S.dark = on; $('t-dark').checked = on; S.sampleNow = true; }
+function setWalk(on) {
+  S.walk = on; $('t-walk').checked = on; S.blocked = false; S.pathB = S.pathC = 0;
+  say(on ? 'Walking mode on. I will warn you if something blocks your path.' : 'Walking mode off.', { interrupt: true });
+}
+function setAI(on) { S.aiView = on; $('t-ai').checked = on; updateLegend(); }
+function setInt8(on) {
+  if (on && !S.det8) on = false;
+  S.int8 = on; $('t-int8').checked = on; S.detMs = null; // restart the average so the new model's speed shows at once
+  const d = on ? S.delegate.det8 : S.delegate.det;
+  say(on ? `Using the 8-bit model, a third of the size, on the ${d === 'GPU' ? 'graphics chip' : 'processor'}.` : 'Using the full-precision model.', { interrupt: true });
+  updateWhere();
+}
+function updateWhere() {
+  const used = [S.int8 && S.det8 ? S.delegate.det8 : S.delegate.det, S.delegate.seg];
+  $('st-text').textContent = used.every((d) => d === 'GPU') ? 'Running on the graphics chip' : used.every((d) => d === 'CPU') ? 'Running on the processor' : 'Running on the graphics chip and processor';
+}
+function updateNet() {
+  const el = $('st-net'), off = !navigator.onLine;
+  el.textContent = off ? 'Offline, still working' : 'Nothing leaves the device'; el.classList.toggle('offline', off);
+  if (running) say(off ? 'Internet is off. I am still working.' : 'Back online. Nothing is sent anywhere.', { interrupt: !off });
+}
+addEventListener('online', updateNet); addEventListener('offline', updateNet);
 function setVoice(on) { S.voiceOn = on; $('t-voice').checked = on; if (!on && 'speechSynthesis' in window) speechSynthesis.cancel(); }
 
 $('m-explore').addEventListener('click', () => setMode('explore'));
@@ -576,6 +653,9 @@ $('m-find').addEventListener('click', () => setMode('find'));
 $('t-boost').addEventListener('change', (e) => setBoost(e.target.checked));
 $('t-dark').addEventListener('change', (e) => setDark(e.target.checked));
 $('t-voice').addEventListener('change', (e) => setVoice(e.target.checked));
+$('t-walk').addEventListener('change', (e) => setWalk(e.target.checked));
+$('t-ai').addEventListener('change', (e) => setAI(e.target.checked));
+$('t-int8').addEventListener('change', (e) => setInt8(e.target.checked));
 
 addEventListener('keydown', (e) => {
   if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || !running) return;
@@ -586,6 +666,9 @@ addEventListener('keydown', (e) => {
   else if (k === 'b') setBoost(!S.boostWanted);
   else if (k === 'd') setDark(!S.dark);
   else if (k === 'v') setVoice(!S.voiceOn);
+  else if (k === 'w') setWalk(!S.walk);
+  else if (k === 'a') setAI(!S.aiView);
+  else if (k === 'm') setInt8(!S.int8);
 });
 
 $('go').addEventListener('click', async () => {
@@ -594,10 +677,9 @@ $('go').addEventListener('click', async () => {
   try {
     S.ac = new (window.AudioContext || window.webkitAudioContext)();
     await startCamera();
-    const where = Object.values(S.delegate).every((d) => d === 'GPU') ? 'Running on the graphics chip' : 'Running on the processor';
-    $('st-text').textContent = where; $('st-dot').classList.add('live');
+    updateWhere(); $('st-dot').classList.add('live');
     $('start').classList.add('gone');
-    running = true;
+    updateNet(); running = true;
     say('Drishti is on. I will tell you what is around you. Press space to hear the whole scene.', { interrupt: true });
   } catch (e) {
     S.errors.push(String(e)); console.error(e);
