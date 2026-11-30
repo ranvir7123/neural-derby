@@ -1,13 +1,13 @@
 // Drishti: an on-device vision assistant for blind and low-vision people.
-// Detection (EfficientDet-Lite0) names objects and estimates where and how far they are.
+// Detection (EfficientDet-Lite2) names objects and estimates where and how far they are.
 // Segmentation (DeepLab v3) labels every pixel to check the walking path.
 // A low-light correction step brightens dark frames before both models see them.
 import { FilesetResolver, ObjectDetector, ImageSegmenter } from './vendor/mediapipe/vision_bundle.mjs';
 
 const W = 1280, H = 720;   // view canvas
-const IW = 320, IH = 180;  // detector input (the model shrinks frames to 320 wide anyway)
+const IW = 640, IH = 360;  // detector input: sharp enough that a phone or bottle across a table is still several pixels wide
 const SW = 320, SH = 180;  // segmenter input
-const FOCAL = 277;        // pixels, in 320-wide space, for a ~60 degree horizontal field of view
+const FOCAL = 277 * IW / 320; // pixels, in detector-input space, for a ~60 degree horizontal field of view
 const q = new URLSearchParams(location.search);
 const msParam = (k, d) => { const v = Number(q.get(k)); return Number.isFinite(v) && v >= 50 && v <= 2000 ? v : d; };
 const DET_EVERY = msParam('det_ms', 140), SEG_EVERY = msParam('seg_ms', 260); // milliseconds between model runs
@@ -146,12 +146,12 @@ async function loadModels() {
   const go = $('go');
   try {
     S.fileset = await FilesetResolver.forVisionTasks(new URL('./vendor/mediapipe/wasm', import.meta.url).href);
-    const detOpts = { runningMode: 'VIDEO', scoreThreshold: 0.4, maxResults: 8 };
-    const r1 = loadRow('Object detector, EfficientDet-Lite0');
+    const detOpts = { runningMode: 'VIDEO', scoreThreshold: MIN_SCORE, maxResults: 12 };
+    const r1 = loadRow('Object detector, EfficientDet-Lite2');
     const r2 = loadRow('Scene segmenter, DeepLab v3');
     const r3 = loadRow('Object detector, 8-bit version');
     const r4 = loadRow('Recorded voice');
-    const b1 = await fetchBytes('models/efficientdet_lite0_f32.tflite', r1.set);
+    const b1 = await fetchBytes('models/efficientdet_lite2_f16.tflite', r1.set);
     S.modelBytes.det = b1.length;
     S.det32 = await create('det', ObjectDetector, b1, detOpts);
     r1.ok(`${mb(b1.length)}, runs on the ${where('det')}`);
@@ -361,11 +361,14 @@ function estimateDistance(t) {
   const d = cutV && cutH ? Math.min(dh, dw) : cutV ? dw : dh;
   return clamp(d, 0.2, 30);
 }
+// small things people hold or look for are often detected with lower confidence, so they get a lower bar
+const MIN_SCORE = 0.28;
+const SMALL_THINGS = new Set(['cell phone', 'bottle', 'cup', 'wine glass', 'book', 'remote', 'scissors', 'toothbrush', 'knife', 'fork', 'spoon', 'mouse', 'keyboard', 'laptop', 'backpack', 'handbag', 'clock', 'vase']);
 function readDetections(res) {
   return (res.detections || []).map((d) => {
     const c = d.categories[0], bb = d.boundingBox;
     return { label: c.categoryName, score: c.score, box: { x: bb.originX, y: bb.originY, w: bb.width, h: bb.height } };
-  }).filter((d) => d.score >= 0.4 && d.box.w > 3 && d.box.h > 3);
+  }).filter((d) => d.score >= (SMALL_THINGS.has(d.label) ? MIN_SCORE : 0.4) && d.box.w > 3 && d.box.h > 3);
 }
 
 function runDetection(now) {
@@ -630,7 +633,7 @@ function updatePanels() {
   }
   const useInt8 = S.int8 && S.det8, bytes = useInt8 ? S.modelBytes.det8 : S.modelBytes.det;
   $('d-mb').textContent = bytes ? `${(bytes / 1e6).toFixed(1)} MB` : '–';
-  $('d-prec').textContent = useInt8 ? '8-bit model' : 'full precision';
+  $('d-prec').textContent = useInt8 ? '8-bit model' : '16-bit model';
   updateLegend();
   $('l-lum').textContent = Math.round(S.lum.mean);
   $('l-cmp').textContent = !S.boost ? 'Boost off' : S.cmpRaw != null ? `${S.cmpRaw} → ${S.cmpFix}` : 'Measuring';
@@ -751,7 +754,23 @@ addEventListener('keydown', (e) => {
   else if (k === 'w') setWalk(!S.walk);
   else if (k === 'a') setAI(!S.aiView);
   else if (k === 'm') setInt8(!S.int8);
+  else if (k === 'c') nextCamera();
 });
+
+// C switches to the next camera, for example a phone used as a webcam. The choice is remembered.
+const camName = (l) => (l || 'camera').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '');
+async function nextCamera() {
+  if (!S.stream) return; // test video
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && !/\bIR\b/i.test(d.label));
+  if (cams.length < 2) { say('Only one camera found.', { interrupt: true }); return; }
+  const cur = S.stream.getVideoTracks()[0]?.getSettings().deviceId;
+  const next = cams[(cams.findIndex((c) => c.deviceId === cur) + 1) % cams.length];
+  try {
+    await startCamera(next.deviceId);
+    localStorage.setItem('drishti-cam', next.deviceId);
+    say(`Camera: ${camName(S.camLabel)}.`, { interrupt: true });
+  } catch (e) { S.errors.push(String(e)); say('That camera could not start.', { interrupt: true }); }
+}
 
 $('go').addEventListener('click', async () => {
   const go = $('go');
@@ -759,7 +778,8 @@ $('go').addEventListener('click', async () => {
   try {
     S.ac = S.ac || new (window.AudioContext || window.webkitAudioContext)();
     await S.ac.resume(); // browsers only allow sound after a click
-    await startCamera();
+    const saved = localStorage.getItem('drishti-cam');
+    try { await startCamera(saved || undefined); } catch (e) { if (!saved) throw e; localStorage.removeItem('drishti-cam'); await startCamera(); }
     updateWhere(); $('st-dot').classList.add('live');
     $('start').classList.add('gone');
     updateNet(); running = true;
