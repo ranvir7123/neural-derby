@@ -29,6 +29,19 @@
       ],
       "cwd": "C:\\dev\\study\\Edge-Ai\\.claude\\worktrees\\neural-derby-handoff-task-12-382bb1\\phantom\\web",
       "port": 8765
+    },
+    {
+      "name": "drishti",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8766",
+        "--bind",
+        "127.0.0.1"
+      ],
+      "cwd": "C:\\dev\\study\\Edge-Ai\\.claude\\worktrees\\neural-derby-handoff-task-12-382bb1\\drishti\\web",
+      "port": 8766
     }
   ]
 }

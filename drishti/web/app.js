@@ -1,0 +1,620 @@
+// Drishti: an on-device vision assistant for blind and low-vision people.
+// Detection (EfficientDet-Lite0) names objects and estimates where and how far they are.
+// Segmentation (DeepLab v3) labels every pixel to check the walking path.
+// A low-light correction step brightens dark frames before both models see them.
+import { FilesetResolver, ObjectDetector, ImageSegmenter } from './vendor/mediapipe/vision_bundle.mjs';
+
+const W = 1280, H = 720;   // view canvas
+const IW = 320, IH = 180;  // detector input (the model shrinks frames to 320 wide anyway)
+const SW = 320, SH = 180;  // segmenter input
+const FOCAL = 277;        // pixels, in 320-wide space, for a ~60 degree horizontal field of view
+const q = new URLSearchParams(location.search);
+const DET_EVERY = +(q.get('det_ms') || 140), SEG_EVERY = +(q.get('seg_ms') || 260); // milliseconds between model runs
+const $ = (id) => document.getElementById(id);
+
+function makeCanvas(w, h, read = false) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  return { c, x: c.getContext('2d', { willReadFrequently: read }) };
+}
+
+// ---------- vocabulary ----------
+const NAME = { 'cell phone': 'phone', 'dining table': 'table', diningtable: 'table', 'potted plant': 'plant', pottedplant: 'plant', tv: 'screen', couch: 'sofa', motorbike: 'motorbike', aeroplane: 'aeroplane' };
+const nameOf = (l) => NAME[l] || l;
+// typical real [height, width] in metres, used to turn box size into distance
+const SIZE = {
+  person: [1.7, 0.5], chair: [0.9, 0.5], bottle: [0.25, 0.08], cup: [0.1, 0.08], laptop: [0.25, 0.33], tv: [0.6, 1.0],
+  'cell phone': [0.15, 0.075], book: [0.22, 0.16], backpack: [0.45, 0.32], 'dining table': [0.75, 1.2], couch: [0.85, 1.8],
+  'potted plant': [0.5, 0.4], bicycle: [1.0, 1.7], car: [1.5, 1.8], dog: [0.5, 0.7], cat: [0.3, 0.45], bench: [0.8, 1.4],
+  suitcase: [0.6, 0.4], umbrella: [0.9, 0.9], handbag: [0.3, 0.35], keyboard: [0.03, 0.45], mouse: [0.04, 0.06],
+  remote: [0.18, 0.05], clock: [0.3, 0.3], vase: [0.3, 0.15], bowl: [0.08, 0.16], 'wine glass': [0.2, 0.08], bed: [0.6, 1.6],
+  toilet: [0.75, 0.4], sink: [0.2, 0.5], refrigerator: [1.7, 0.7], microwave: [0.3, 0.5], motorcycle: [1.1, 1.0],
+  bus: [3, 2.5], truck: [3, 2.5], 'traffic light': [0.9, 0.35], 'stop sign': [0.75, 0.75], 'fire hydrant': [0.8, 0.3],
+};
+const TARGETS = ['bottle', 'cup', 'cell phone', 'chair', 'person', 'book', 'laptop', 'backpack'];
+
+const plural = (n) => n === 'person' ? 'people' : /(s|sh|ch|x)$/.test(n) ? n + 'es' : n + 's';
+const article = (n) => /^[aeiou]/.test(n) ? 'an' : 'a';
+const listJoin = (a) => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const ema = (a, b, k) => a == null ? b : a + (b - a) * k;
+
+function clockOf(t) {
+  const f = (t.box.x + t.box.w / 2) / IW;
+  return f < 0.2 ? 10 : f < 0.4 ? 11 : f < 0.6 ? 12 : f < 0.8 ? 1 : 2;
+}
+const DIR = { 10: 'on your left, at 10 o\'clock', 11: 'slightly left, at 11 o\'clock', 12: 'straight ahead', 1: 'slightly right, at 1 o\'clock', 2: 'on your right, at 2 o\'clock' };
+function distWords(d) {
+  if (d == null) return '';
+  if (d < 0.8) return 'within reach';
+  if (d > 8) return 'far away';
+  const r = Math.round(d * 2) / 2;
+  return `about ${r} ${r === 1 ? 'metre' : 'metres'}`;
+}
+const distShort = (d) => d == null ? '' : d < 10 ? `${d.toFixed(1)} m` : `${Math.round(d)} m`;
+
+// ---------- state ----------
+const S = {
+  mode: 'explore', target: 'bottle', voiceOn: true, boostWanted: true, dark: false,
+  boost: false, gain: 1, lift: 0, lum: { mean: 128, p5: 0, p95: 255 },
+  tracks: [], tid: 0, frameNo: 0, fps: null, lastT: 0,
+  detMs: null, segMs: null, delegate: {}, errors: [],
+  lastSay: 0, recent: new Map(), blocked: false, pathB: 0, pathC: 0, blockName: '', pathFrac: 0, segReady: false,
+  findLastSay: 0, findLost: 0, findSeen: false, lastBeep: 0,
+  cmpRaw: null, cmpFix: null, ts: {},
+};
+window.DRISHTI = S;
+
+const view = { c: $('view'), x: $('view').getContext('2d') };
+const rawBig = makeCanvas(W, H);       // camera as captured (or simulated dark)
+const inp = makeCanvas(IW, IH);        // what the detector sees (after correction)
+const rawSmall = makeCanvas(IW, IH);   // uncorrected copy, for the raw-vs-boosted comparison
+const half = makeCanvas(W / 2, H / 2);  // halving in two steps averages away some sensor grain
+const segIn = makeCanvas(SW, SH);
+const segOv = makeCanvas(SW, SH);      // path overlay, drawn over the view
+const sample = makeCanvas(160, 90, true);
+const map = { c: $('s-map'), x: $('s-map').getContext('2d') };
+const mapSrc = makeCanvas(SW, SH);
+const thumbRaw = $('l-raw').getContext('2d'), thumbFix = $('l-fix').getContext('2d');
+
+// sensor-like noise for the simulated dark room
+const noise = [0, 1, 2].map(() => {
+  const n = makeCanvas(IW, IH); const img = n.x.createImageData(IW, IH);
+  for (let i = 0; i < img.data.length; i += 4) { const v = Math.random() ** 2 * 60; img.data[i] = v; img.data[i + 1] = v * 0.95; img.data[i + 2] = v * 1.1; img.data[i + 3] = 255; }
+  n.x.putImageData(img, 0, 0); return n.c;
+});
+
+function ts(key) {
+  const now = Math.floor(performance.now());
+  const t = Math.max(now, (S.ts[key] || 0) + 1); S.ts[key] = t; return t;
+}
+
+// ---------- model loading ----------
+const loadList = $('load');
+function loadRow(label) {
+  const li = document.createElement('li'); li.className = 'wait'; li.textContent = label; loadList.append(li);
+  return {
+    set: (p) => { li.textContent = `${label}  ${Math.round(p * 100)}%`; },
+    ok: (extra) => { li.className = 'ok'; li.textContent = extra ? `${label}, ${extra}` : label; },
+    bad: (msg) => { li.className = 'bad'; li.textContent = `${label}: ${msg}`; },
+  };
+}
+async function fetchBytes(url, onP) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`could not download (${res.status})`);
+  const total = +res.headers.get('content-length') || 0;
+  const reader = res.body.getReader(); const chunks = []; let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    chunks.push(value); got += value.length; if (total) onP(got / total);
+  }
+  const out = new Uint8Array(got); let o = 0; for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
+}
+async function create(key, Task, buf, opts) {
+  let order = ['GPU', 'CPU'];
+  const forced = q.get(key); if (forced) order = [forced, ...order.filter((d) => d !== forced)];
+  let last;
+  for (const delegate of order) {
+    try {
+      const m = await Task.createFromOptions(S.fileset, { baseOptions: { modelAssetBuffer: buf, delegate }, ...opts });
+      S.delegate[key] = delegate; return m;
+    } catch (e) { last = e; console.warn(key, delegate, e); }
+  }
+  throw last;
+}
+async function loadModels() {
+  const go = $('go');
+  try {
+    S.fileset = await FilesetResolver.forVisionTasks(new URL('./vendor/mediapipe/wasm', import.meta.url).href);
+    const r1 = loadRow('Object detector, EfficientDet-Lite0');
+    const b1 = await fetchBytes('models/efficientdet_lite0_f32.tflite', r1.set);
+    S.det = await create('det', ObjectDetector, b1, { runningMode: 'VIDEO', scoreThreshold: 0.4, maxResults: 8 });
+    r1.ok(`ready on the ${S.delegate.det === 'GPU' ? 'graphics chip' : 'processor'}`);
+    const r2 = loadRow('Scene segmenter, DeepLab v3');
+    const b2 = await fetchBytes('models/deeplab_v3.tflite', r2.set);
+    S.seg = await create('seg', ImageSegmenter, b2, { runningMode: 'VIDEO', outputCategoryMask: true, outputConfidenceMasks: false });
+    S.segLabels = S.seg.getLabels();
+    r2.ok(`ready on the ${S.delegate.seg === 'GPU' ? 'graphics chip' : 'processor'}`);
+    go.disabled = false; go.textContent = 'Start camera and voice';
+  } catch (e) {
+    S.errors.push(String(e)); console.error(e);
+    loadRow('Models').bad(`${e.message || e}. Reload the page to try again.`);
+    go.textContent = 'Could not load the models';
+  }
+}
+
+// ---------- camera ----------
+async function startCamera(deviceId) {
+  const video = S.video || document.createElement('video');
+  video.muted = true; video.playsInline = true;
+  const testSrc = q.get('src');
+  if (testSrc) { video.src = testSrc; video.loop = true; await video.play(); S.video = video; S.camLabel = 'test video'; return; }
+  if (S.stream) S.stream.getTracks().forEach((t) => t.stop());
+  S.stream = await navigator.mediaDevices.getUserMedia({
+    video: { width: { ideal: 1280 }, height: { ideal: 720 }, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) }, audio: false,
+  });
+  const label = S.stream.getVideoTracks()[0]?.label || '';
+  if (/\bIR\b/i.test(label)) { // infrared cameras give a grey image the models cannot use
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const rgb = cams.find((d) => !/\bIR\b/i.test(d.label));
+    if (rgb && rgb.deviceId !== deviceId) return startCamera(rgb.deviceId);
+  }
+  video.srcObject = S.stream; await video.play(); S.video = video; S.camLabel = label;
+}
+
+// ---------- audio ----------
+function tone(freq, pan = 0, dur = 0.08, type = 'sine', vol = 0.22, when = 0) {
+  const ac = S.ac; if (!ac) return;
+  const t0 = ac.currentTime + when;
+  const o = ac.createOscillator(), g = ac.createGain(), p = ac.createStereoPanner();
+  o.type = type; o.frequency.value = freq; p.pan.value = clamp(pan, -1, 1);
+  g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(vol, t0 + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(p).connect(ac.destination); o.start(t0); o.stop(t0 + dur + 0.03);
+}
+const earconStop = () => { tone(392, 0, 0.16, 'triangle', 0.32); tone(262, 0, 0.22, 'triangle', 0.32, 0.17); };
+const earconFound = () => { tone(660, 0, 0.12, 'sine', 0.22); tone(990, 0, 0.2, 'sine', 0.22, 0.12); };
+
+function pickVoice() {
+  const vs = speechSynthesis.getVoices();
+  S.voice = vs.find((v) => v.lang === 'en-IN' && v.localService) || vs.find((v) => /^en/.test(v.lang) && v.localService) || vs.find((v) => /^en/.test(v.lang)) || null;
+}
+if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.addEventListener('voiceschanged', pickVoice); }
+
+function speak(text, interrupt) {
+  if (!S.voiceOn || !('speechSynthesis' in window)) return true;
+  const busy = speechSynthesis.speaking || speechSynthesis.pending;
+  if (busy && !interrupt && performance.now() - S.lastSay < 8000) return false;
+  if (busy) speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  if (S.voice) { u.voice = S.voice; u.lang = S.voice.lang; } else u.lang = 'en-IN';
+  u.rate = 1.05; speechSynthesis.speak(u); return true;
+}
+// interrupt: cut off whatever is being said. alert: show as a warning.
+function say(text, o = {}) {
+  const now = performance.now();
+  if (!o.interrupt && now - S.lastSay < 1800) return false;
+  if (!speak(text, o.interrupt)) return false;
+  S.lastSay = now;
+  const el = $('says-now');
+  if (S.prevSay) { // the log holds what was said before; the big line holds what is said now
+    const li = document.createElement('li');
+    const tm = document.createElement('time'); tm.textContent = S.prevSay.at;
+    li.append(tm, S.prevSay.text);
+    const log = $('says-log'); log.prepend(li); while (log.children.length > 2) log.lastChild.remove();
+  }
+  S.prevSay = { text, at: new Date().toTimeString().slice(0, 8) };
+  el.textContent = text;
+  el.classList.toggle('urgent', !!o.alert);
+  el.classList.toggle('long', text.length > 64);
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  return true;
+}
+
+// ---------- per-frame pipeline ----------
+function drawCamera() {
+  const v = S.video, vw = v.videoWidth, vh = v.videoHeight;
+  let sx = 0, sy = 0, sw = vw, sh = vh;
+  if (vw / vh > W / H) { sw = vh * W / H; sx = (vw - sw) / 2; } else { sh = vw * H / W; sy = (vh - sh) / 2; }
+  // Canvas `filter` runs slowly here (about 9 fps), so both steps use blend modes, which stay on the graphics chip.
+  const r = rawBig.x;
+  r.drawImage(v, sx, sy, sw, sh, 0, 0, W, H);
+  if (S.dark) { // dim to about 15%, drain some colour, add sensor-like grain
+    r.globalCompositeOperation = 'saturation'; r.globalAlpha = 0.45; r.fillStyle = '#808080'; r.fillRect(0, 0, W, H);
+    r.globalCompositeOperation = 'source-over'; r.globalAlpha = 0.85; r.fillStyle = '#000'; r.fillRect(0, 0, W, H);
+    r.globalCompositeOperation = 'lighter'; r.globalAlpha = 0.2; r.drawImage(noise[S.frameNo % 3], 0, 0, W, H);
+    r.globalCompositeOperation = 'source-over'; r.globalAlpha = 1;
+  }
+  const x = view.x;
+  x.drawImage(rawBig.c, 0, 0);
+  if (S.boost) { // screen the frame onto itself: out = 1 - (1 - in)^(k+1). Lifts shadows strongly, never blows out highlights.
+    x.globalCompositeOperation = 'screen';
+    let k = S.lift;
+    while (k > 0) { x.globalAlpha = Math.min(1, k); x.drawImage(rawBig.c, 0, 0); k -= 1; }
+    x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1;
+  }
+  half.x.drawImage(view.c, 0, 0, W / 2, H / 2); inp.x.drawImage(half.c, 0, 0, IW, IH);
+}
+
+function sampleLight() {
+  sample.x.drawImage(rawBig.c, 0, 0, 160, 90);
+  const d = sample.x.getImageData(0, 0, 160, 90).data;
+  const hist = new Uint32Array(256); let sum = 0; const n = d.length / 4;
+  for (let i = 0; i < d.length; i += 4) { const l = (d[i] * 54 + d[i + 1] * 183 + d[i + 2] * 19) >> 8; hist[l]++; sum += l; }
+  const pct = (p) => { let acc = 0; for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= n * p) return i; } return 255; };
+  const L = S.lum; L.mean = ema(L.mean, sum / n, 0.5); L.p5 = pct(0.05); L.p95 = pct(0.95);
+  if (!S.boostWanted) S.boost = false;
+  else if (L.mean < 95) S.boost = true;
+  else if (L.mean > 112) S.boost = false;
+  // gain needed to bring the average up to ~125; k screen passes give roughly (k+1)x in the shadows
+  const g = clamp(125 / Math.max(L.mean, 1), 1, 6);
+  S.gain = ema(S.gain, g, 0.35); S.lift = clamp(S.gain - 1, 0, 5);
+}
+
+function iou(a, b) {
+  const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y), x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+  const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1); return i / (a.w * a.h + b.w * b.h - i || 1);
+}
+function estimateDistance(t) {
+  const s = SIZE[t.label]; if (!s) return null;
+  const b = t.box, m = 2;
+  const cutV = b.y < m || b.y + b.h > IH - m, cutH = b.x < m || b.x + b.w > IW - m;
+  const dh = s[0] * FOCAL / b.h, dw = s[1] * FOCAL / b.w;
+  const d = cutV && cutH ? Math.min(dh, dw) : cutV ? dw : dh;
+  return clamp(d, 0.2, 30);
+}
+function readDetections(res) {
+  return (res.detections || []).map((d) => {
+    const c = d.categories[0], bb = d.boundingBox;
+    return { label: c.categoryName, score: c.score, box: { x: bb.originX, y: bb.originY, w: bb.width, h: bb.height } };
+  }).filter((d) => d.score >= 0.4 && d.box.w > 3 && d.box.h > 3);
+}
+
+function runDetection(now) {
+  const t0 = performance.now();
+  const dets = readDetections(S.det.detectForVideo(inp.c, ts('det')));
+  S.detMs = ema(S.detMs, performance.now() - t0, 0.2);
+  S.detRuns = (S.detRuns || 0) + 1;
+  if (S.detRuns % 6 === 0) { // every 6th run: also detect on the uncorrected frame, to show what the boost adds
+    thumbRaw.drawImage(rawBig.c, 0, 0, 96, 54); thumbFix.drawImage(inp.c, 0, 0, 96, 54);
+    if (S.boost) {
+      half.x.drawImage(rawBig.c, 0, 0, W / 2, H / 2); rawSmall.x.drawImage(half.c, 0, 0, IW, IH);
+      S.cmpRaw = readDetections(S.det.detectForVideo(rawSmall.c, ts('det'))).length; S.cmpFix = dets.length;
+    } else { S.cmpRaw = S.cmpFix = null; }
+  }
+  updateTracks(dets, now);
+  if (S.mode === 'explore') narrate(now); else findSpeech(now);
+}
+
+function updateTracks(dets, now) {
+  const used = new Set();
+  for (const t of S.tracks) {
+    // match by overlap, or failing that by how close the centres are (fast movers barely overlap between runs)
+    let best = -1, bi = 0.15;
+    dets.forEach((d, i) => {
+      if (used.has(i) || d.label !== t.label) return;
+      const dx = (t.box.x + t.box.w / 2) - (d.box.x + d.box.w / 2), dy = (t.box.y + t.box.h / 2) - (d.box.y + d.box.h / 2);
+      const near = 1 - Math.hypot(dx, dy) / Math.max(t.box.w, t.box.h, d.box.w, d.box.h);
+      const v = Math.max(iou(t.box, d.box), near * 0.5);
+      if (v > bi) { bi = v; best = i; }
+    });
+    t.hits.push(best >= 0); if (t.hits.length > 4) t.hits.shift();
+    if (best >= 0) {
+      used.add(best); const d = dets[best], k = 0.6;
+      t.box = { x: ema(t.box.x, d.box.x, k), y: ema(t.box.y, d.box.y, k), w: ema(t.box.w, d.box.w, k), h: ema(t.box.h, d.box.h, k) };
+      t.score = d.score; t.seen = now; t.miss = 0;
+    } else t.miss++;
+  }
+  S.tracks = S.tracks.filter((t) => t.miss < 6);
+  dets.forEach((d, i) => { if (!used.has(i)) S.tracks.push({ id: ++S.tid, label: d.label, box: d.box, score: d.score, hits: [true], seen: now, miss: 0, stable: false, announced: false }); });
+  for (const t of S.tracks) {
+    const n = t.hits.filter(Boolean).length;
+    t.stable = n >= 2 || (t.stable && t.miss < 4);
+    const d = estimateDistance(t); t.dist = d == null ? null : ema(t.dist, d, 0.4);
+  }
+}
+
+function narrate(now) {
+  if (now - S.lastSay < 1800) return;
+  for (const [k, at] of S.recent) if (now - at > 10000) S.recent.delete(k);
+  const cands = [];
+  for (const t of S.tracks) {
+    if (!t.stable || t.miss) continue;
+    const key = `${t.label}@${clockOf(t)}`;
+    if (t.announced && t.dist != null && t.spokenDist != null && t.dist < 2 && t.dist < t.spokenDist * 0.7) {
+      cands.push({ t, key, text: `${cap(nameOf(t.label))} approaching, ${distWords(t.dist)}.`, pri: 0 });
+    } else if (!t.announced) {
+      if (S.recent.has(key)) { t.announced = true; t.spokenDist = t.dist; continue; }
+      const dw = distWords(t.dist);
+      cands.push({ t, key, text: `${cap(nameOf(t.label))}, ${DIR[clockOf(t)]}${dw ? ', ' + dw : ''}.`, pri: 1 });
+    }
+  }
+  if (!cands.length) return;
+  cands.sort((a, b) => a.pri - b.pri || (a.t.dist ?? 99) - (b.t.dist ?? 99));
+  const c = cands[0];
+  if (say(c.text)) { c.t.announced = true; c.t.spokenDist = c.t.dist; S.recent.set(c.key, now); }
+}
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+
+function findTarget(now) {
+  let best = null;
+  for (const t of S.tracks) {
+    if (t.label !== S.target || now - t.seen > 500) continue;
+    if (t.hits.filter(Boolean).length < 2) continue;
+    if (!best || t.box.w * t.box.h > best.box.w * best.box.h) best = t;
+  }
+  return best;
+}
+function findSpeech(now) {
+  const t = findTarget(now), name = nameOf(S.target);
+  if (t) {
+    S.findLost = 0;
+    const pan = ((t.box.x + t.box.w / 2) / IW) * 2 - 1;
+    if (!S.findSeen) { S.findSeen = true; if (say(`${cap(name)} found, ${DIR[clockOf(t)]}.`, { interrupt: true })) S.findLastSay = now; return; }
+    if (Math.abs(pan) < 0.18 && now - S.findLastSay > 5000) {
+      const near = t.dist != null && t.dist < 0.8;
+      if (say(near ? `${cap(name)} straight ahead, within reach.` : `${cap(name)} straight ahead${t.dist ? ', ' + distWords(t.dist) : ''}.`, { interrupt: true })) {
+        S.findLastSay = now; if (near) earconFound();
+      }
+    }
+  } else {
+    if (!S.findLost) S.findLost = now;
+    if (now - S.findLost > 1500) S.findSeen = false;
+    if (now - S.findLost > 1500 && now - S.findLastSay > 6000) { if (say(`Looking for ${article(name)} ${name}. Turn slowly.`)) S.findLastSay = now; }
+  }
+}
+function findBeeps(now) {
+  if (S.mode !== 'find' || !S.ac) return;
+  const t = findTarget(now); if (!t) return;
+  const pan = ((t.box.x + t.box.w / 2) / IW) * 2 - 1;
+  const centred = 1 - Math.min(1, Math.abs(pan));
+  const interval = 900 - 770 * centred ** 1.6;
+  if (now - S.lastBeep > interval) { tone(440 + 440 * centred, pan, 0.07, 'sine', 0.2); S.lastBeep = now; }
+}
+
+// walking path: a trapezoid at the bottom centre of the frame, like the floor just ahead of you
+const ZONE = { top: 0.58, halfTop: 0.12, halfBottom: 0.27 };
+let zoneMask = null;
+function zoneFor(w, h) {
+  if (zoneMask && zoneMask.w === w && zoneMask.h === h) return zoneMask;
+  const m = new Uint8Array(w * h); let n = 0;
+  for (let y = Math.ceil(ZONE.top * h); y < h; y++) {
+    const f = (y - ZONE.top * h) / (h - ZONE.top * h), hw = (ZONE.halfTop + (ZONE.halfBottom - ZONE.halfTop) * f) * w;
+    for (let x = Math.floor(w / 2 - hw); x < w / 2 + hw; x++) { m[y * w + x] = 1; n++; }
+  }
+  zoneMask = { w, h, m, n }; return zoneMask;
+}
+
+function runSegmentation(now) {
+  segIn.x.drawImage(inp.c, 0, 0, SW, SH);
+  const t0 = performance.now();
+  const res = S.seg.segmentForVideo(segIn.c, ts('seg'));
+  const mask = res.categoryMask;
+  if (!mask) { res.close?.(); return; }
+  const a = mask.getAsUint8Array(), w = mask.width, h = mask.height;
+  S.segMs = ema(S.segMs, performance.now() - t0, 0.2);
+  const z = zoneFor(w, h), nL = S.segLabels.length;
+  if (segOv.c.width !== w || segOv.c.height !== h) { segOv.c.width = mapSrc.c.width = w; segOv.c.height = mapSrc.c.height = h; }
+  const ov = segOv.x.createImageData(w, h), mp = mapSrc.x.createImageData(w, h);
+  const counts = new Uint32Array(nL); let hit = 0;
+  for (let i = 0; i < a.length; i++) {
+    const c = a[i], o = i * 4, inZ = z.m[i];
+    if (c > 0 && c < nL) {
+      if (inZ) { hit++; counts[c]++; ov.data[o] = 255; ov.data[o + 1] = 210; ov.data[o + 2] = 31; ov.data[o + 3] = 125; }
+      else { ov.data[o] = 243; ov.data[o + 1] = 242; ov.data[o + 2] = 236; ov.data[o + 3] = 30; }
+      if (inZ) { mp.data[o] = 255; mp.data[o + 1] = 210; mp.data[o + 2] = 31; }
+      else { const v = 92 + ((c * 37) % 110); mp.data[o] = v; mp.data[o + 1] = v + 2; mp.data[o + 2] = v + 6; }
+    } else { mp.data[o] = 29; mp.data[o + 1] = 32; mp.data[o + 2] = 35; }
+    mp.data[o + 3] = 255;
+  }
+  res.close();
+  segOv.x.putImageData(ov, 0, 0); mapSrc.x.putImageData(mp, 0, 0);
+  drawMap();
+  S.segReady = true;
+  const frac = hit / z.n; S.pathFrac = frac;
+  let dom = 0; for (let c = 1; c < nL; c++) if (counts[c] > counts[dom]) dom = c;
+  const domName = dom ? nameOf(S.segLabels[dom]) : 'something';
+  if (frac > 0.3) { S.pathB++; S.pathC = 0; } else if (frac < 0.15) { S.pathC++; S.pathB = 0; } else { S.pathB = 0; S.pathC = 0; }
+  if (!S.blocked && S.pathB >= 3) {
+    S.blocked = true; S.blockName = domName;
+    earconStop(); say(`Stop. ${cap(article(domName))} ${domName} is in your path.`, { interrupt: true, alert: true });
+  } else if (S.blocked && S.pathC >= 3) {
+    S.blocked = false; say('Path clear.', { interrupt: true });
+  }
+}
+
+function drawMap() {
+  const x = map.x, w = map.c.width, h = map.c.height;
+  x.imageSmoothingEnabled = false; x.drawImage(mapSrc.c, 0, 0, w, h);
+  zonePath(x, w, h); x.strokeStyle = S.blocked ? '#ff6b4a' : 'rgba(255,210,31,.8)'; x.lineWidth = 1.5; x.setLineDash([]); x.stroke();
+}
+function zonePath(x, w, h) {
+  const yT = ZONE.top * h;
+  x.beginPath();
+  x.moveTo(w / 2 - ZONE.halfTop * w, yT); x.lineTo(w / 2 + ZONE.halfTop * w, yT);
+  x.lineTo(w / 2 + ZONE.halfBottom * w, h); x.lineTo(w / 2 - ZONE.halfBottom * w, h); x.closePath();
+}
+
+function drawOverlays(now) {
+  const x = view.x;
+  if (S.segReady) {
+    x.imageSmoothingEnabled = true; x.drawImage(segOv.c, 0, 0, W, H);
+    zonePath(x, W, H);
+    x.lineWidth = 3; x.setLineDash(S.blocked ? [] : [12, 10]);
+    x.strokeStyle = S.blocked ? '#ff6b4a' : 'rgba(255,210,31,.7)'; x.stroke(); x.setLineDash([]);
+    const label = S.blocked ? `Walking path blocked by ${S.blockName}` : 'Walking path clear';
+    x.font = '700 17px Atkinson'; const tw = x.measureText(label).width + 22;
+    const ly = H - 44; // inside the bottom of the zone, clear of object labels
+    x.fillStyle = S.blocked ? '#ff6b4a' : 'rgba(27,26,16,.82)'; x.beginPath(); x.roundRect(W / 2 - tw / 2, ly, tw, 30, 15); x.fill();
+    x.fillStyle = S.blocked ? '#1b1a10' : '#ffd21f'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(label, W / 2, ly + 16); x.textAlign = 'left';
+  }
+  const target = S.mode === 'find' ? findTarget(now) : null;
+  if (S.mode === 'find') {
+    x.strokeStyle = 'rgba(243,242,236,.35)'; x.lineWidth = 2; x.setLineDash([6, 10]);
+    x.beginPath(); x.moveTo(W / 2, 0); x.lineTo(W / 2, H); x.stroke(); x.setLineDash([]);
+  }
+  const k = W / IW;
+  for (const t of S.tracks) {
+    if (t !== target && t.miss > 1) continue;
+    const isT = t === target, faint = S.mode === 'find' && !isT;
+    const bx = t.box.x * k, by = t.box.y * k, bw = t.box.w * k, bh = t.box.h * k;
+    x.globalAlpha = faint ? 0.32 : t.stable ? 1 : 0.55;
+    x.lineWidth = isT ? 6 : 3; x.strokeStyle = '#ffd21f';
+    x.beginPath(); x.roundRect(bx, by, bw, bh, 10); x.stroke();
+    if (isT) {
+      x.strokeStyle = 'rgba(255,210,31,.8)'; x.lineWidth = 2;
+      x.beginPath(); x.moveTo(W / 2, by + bh / 2); x.lineTo(bx + bw / 2, by + bh / 2); x.stroke();
+    }
+    const name = nameOf(t.label), dist = distShort(t.dist);
+    x.font = '700 20px Atkinson'; const w1 = x.measureText(name).width;
+    x.font = '400 18px Atkinson'; const w2 = dist ? x.measureText(dist).width + 12 : 0;
+    const tw = w1 + w2 + 24, th = 34;
+    let ty = by - th - 6; if (ty < 6) ty = by + 6;
+    const tx = clamp(bx, 6, W - tw - 6);
+    x.fillStyle = '#1b1a10'; x.beginPath(); x.roundRect(tx, ty, tw, th, 8); x.fill();
+    x.textBaseline = 'middle';
+    x.font = '700 20px Atkinson'; x.fillStyle = '#ffd21f'; x.fillText(name, tx + 12, ty + th / 2 + 1);
+    if (dist) { x.font = '400 18px Atkinson'; x.fillStyle = '#f3f2ec'; x.fillText(dist, tx + 12 + w1 + 12, ty + th / 2 + 1); }
+    x.globalAlpha = 1;
+  }
+}
+
+// ---------- panels ----------
+function updatePanels() {
+  const st = S.tracks.filter((t) => (t.stable && t.miss < 3) || t.miss === 0).sort((a, b) => (a.dist ?? 99) - (b.dist ?? 99));
+  $('st-fps').textContent = S.fps ? Math.round(S.fps) : '–';
+  $('d-ms').textContent = S.detMs ? Math.round(S.detMs) : '–';
+  $('d-n').textContent = st.length;
+  const list = $('d-list'); list.replaceChildren();
+  for (const t of st.slice(0, 6)) {
+    const li = document.createElement('li'); const b = document.createElement('b'); b.textContent = nameOf(t.label);
+    const s = document.createElement('span'); s.textContent = distShort(t.dist) || '–'; li.append(b, s); list.append(li);
+  }
+  if (!st.length) { const li = document.createElement('li'); li.textContent = 'Nothing recognised yet'; list.append(li); }
+  $('s-ms').textContent = S.segMs ? Math.round(S.segMs) : '–';
+  const p = $('s-path');
+  p.textContent = !S.segReady ? '–' : S.blocked ? `Blocked by ${S.blockName}` : 'Clear';
+  p.className = 'path ' + (!S.segReady ? '' : S.blocked ? 'blocked' : 'clear');
+  $('l-lum').textContent = Math.round(S.lum.mean);
+  $('l-cmp').textContent = S.boost && S.cmpRaw != null ? `${S.cmpRaw} → ${S.cmpFix}` : 'Not needed';
+  const tag = $('view-tag');
+  tag.textContent = (S.dark ? 'Simulated dark room' : 'Camera view') + (S.boost ? `, low-light boost ×${S.gain.toFixed(1)}` : '');
+  tag.classList.toggle('boosted', S.boost);
+}
+
+let running = false;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const v = S.video; if (!v || v.readyState < 2 || !v.videoWidth) return;
+  S.frameNo++;
+  // frames counted over a one-second window (an average of instant rates overstates it)
+  S.fpsN = (S.fpsN || 0) + 1;
+  if (!S.fpsT) S.fpsT = now;
+  if (now - S.fpsT >= 1000) { S.fps = S.fpsN * 1000 / (now - S.fpsT); S.fpsN = 0; S.fpsT = now; }
+  const P = S.prof || (S.prof = {}); let t0 = performance.now(), t1;
+  const mark = (k) => { t1 = performance.now(); P[k] = ema(P[k], t1 - t0, 0.1); t0 = t1; };
+  try {
+    drawCamera(); mark('camera');
+    if (S.frameNo % 10 === 1 || S.sampleNow) { S.sampleNow = false; sampleLight(); mark('light'); }
+    // at most one model per frame, on a timer, so the video stays smooth on slower graphics chips
+    if (now - (S.lastDet || 0) >= DET_EVERY) { S.lastDet = now; runDetection(now); mark('detect'); }
+    else if (now - (S.lastSeg || 0) >= SEG_EVERY) { S.lastSeg = now; runSegmentation(now); mark('segment'); }
+    drawOverlays(now); mark('overlay');
+    findBeeps(now);
+    if (S.frameNo % 6 === 0) { updatePanels(); mark('panels'); }
+  } catch (e) {
+    if (S.errors.length < 20) S.errors.push(String(e && e.stack || e)); console.error(e);
+  }
+}
+
+// ---------- controls ----------
+function setMode(m) {
+  S.mode = m;
+  $('m-explore').classList.toggle('on', m === 'explore'); $('m-find').classList.toggle('on', m === 'find');
+  $('m-explore').setAttribute('aria-selected', m === 'explore'); $('m-find').setAttribute('aria-selected', m === 'find');
+  $('find').classList.toggle('open', m === 'find');
+  S.findSeen = false; S.findLost = 0; S.findLastSay = performance.now();
+  if (m === 'find') say(`Find mode. Looking for ${article(nameOf(S.target))} ${nameOf(S.target)}.`, { interrupt: true });
+  else { for (const t of S.tracks) t.announced = false; S.recent.clear(); say('Explore mode.', { interrupt: true }); }
+}
+function setTarget(label) {
+  S.target = label;
+  for (const b of $('chips').children) b.classList.toggle('on', b.dataset.label === label);
+  S.findSeen = false; S.findLost = 0;
+  if (S.mode === 'find') { S.findLastSay = performance.now(); say(`Looking for ${article(nameOf(label))} ${nameOf(label)}.`, { interrupt: true }); }
+}
+for (const l of TARGETS) {
+  const b = document.createElement('button'); b.textContent = nameOf(l); b.dataset.label = l;
+  b.addEventListener('click', () => { if (S.mode !== 'find') setMode('find'); setTarget(l); });
+  $('chips').append(b);
+}
+$('chips').firstChild.classList.add('on');
+
+function describe() {
+  const st = S.tracks.filter((t) => t.stable && !t.miss);
+  const parts = [];
+  if (!st.length) parts.push('I can\'t see anything I recognise.');
+  else {
+    const counts = new Map(); for (const t of st) counts.set(nameOf(t.label), (counts.get(nameOf(t.label)) || 0) + 1);
+    const items = [...counts].sort((a, b) => b[1] - a[1]).map(([n, c]) => c > 1 ? `${c} ${plural(n)}` : `${article(n)} ${n}`);
+    parts.push(`I can see ${listJoin(items)}.`);
+    const near = st.filter((t) => t.dist != null).sort((a, b) => a.dist - b.dist)[0];
+    if (near) parts.push(`The closest is the ${nameOf(near.label)}, ${DIR[clockOf(near)]}, ${distWords(near.dist)}.`);
+  }
+  if (S.segReady) parts.push(S.blocked ? `Your path is blocked by ${article(S.blockName)} ${S.blockName}.` : 'The path ahead is clear.');
+  if (S.boost && S.gain > 2) parts.push('It is dark, so I am brightening the image.');
+  say(parts.join(' '), { interrupt: true });
+}
+
+function setBoost(on) { S.boostWanted = on; $('t-boost').checked = on; if (!on) S.boost = false; S.sampleNow = true; }
+function setDark(on) { S.dark = on; $('t-dark').checked = on; S.sampleNow = true; }
+function setVoice(on) { S.voiceOn = on; $('t-voice').checked = on; if (!on && 'speechSynthesis' in window) speechSynthesis.cancel(); }
+
+$('m-explore').addEventListener('click', () => setMode('explore'));
+$('m-find').addEventListener('click', () => setMode('find'));
+$('t-boost').addEventListener('change', (e) => setBoost(e.target.checked));
+$('t-dark').addEventListener('change', (e) => setDark(e.target.checked));
+$('t-voice').addEventListener('change', (e) => setVoice(e.target.checked));
+
+addEventListener('keydown', (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || !running) return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); describe(); }
+  else if (k === 'e') setMode('explore');
+  else if (k === 'f') { if (S.mode !== 'find') setMode('find'); else setTarget(TARGETS[(TARGETS.indexOf(S.target) + 1) % TARGETS.length]); }
+  else if (k === 'b') setBoost(!S.boostWanted);
+  else if (k === 'd') setDark(!S.dark);
+  else if (k === 'v') setVoice(!S.voiceOn);
+});
+
+$('go').addEventListener('click', async () => {
+  const go = $('go');
+  go.disabled = true; go.textContent = 'Starting the camera';
+  try {
+    S.ac = new (window.AudioContext || window.webkitAudioContext)();
+    await startCamera();
+    const where = Object.values(S.delegate).every((d) => d === 'GPU') ? 'Running on the graphics chip' : 'Running on the processor';
+    $('st-text').textContent = where; $('st-dot').classList.add('live');
+    $('start').classList.add('gone');
+    running = true;
+    say('Drishti is on. I will tell you what is around you. Press space to hear the whole scene.', { interrupt: true });
+  } catch (e) {
+    S.errors.push(String(e)); console.error(e);
+    const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+    go.disabled = false;
+    go.textContent = denied ? 'Camera blocked. Allow it in the address bar, then press again' : 'No camera found. Plug one in, then press again';
+  }
+});
+
+// keep the camera frame exactly 16:9 and as large as its box allows
+function fitFrame() {
+  const box = $('view-box').getBoundingClientRect(), f = $('frame');
+  if (matchMedia('(max-width: 900px)').matches) { f.style.width = ''; return; }
+  const w = Math.min(box.width, box.height * 16 / 9);
+  f.style.width = `${Math.floor(w)}px`;
+}
+new ResizeObserver(fitFrame).observe($('view-box'));
+
+document.fonts.load('700 20px Atkinson').catch(() => {});
+document.fonts.load('400 18px Atkinson').catch(() => {});
+requestAnimationFrame(frame);
+loadModels();
