@@ -9,7 +9,8 @@ const IW = 320, IH = 180;  // detector input (the model shrinks frames to 320 wi
 const SW = 320, SH = 180;  // segmenter input
 const FOCAL = 277;        // pixels, in 320-wide space, for a ~60 degree horizontal field of view
 const q = new URLSearchParams(location.search);
-const DET_EVERY = +(q.get('det_ms') || 140), SEG_EVERY = +(q.get('seg_ms') || 260); // milliseconds between model runs
+const msParam = (k, d) => { const v = Number(q.get(k)); return Number.isFinite(v) && v >= 50 && v <= 2000 ? v : d; };
+const DET_EVERY = msParam('det_ms', 140), SEG_EVERY = msParam('seg_ms', 260); // milliseconds between model runs
 const $ = (id) => document.getElementById(id);
 
 function makeCanvas(w, h, read = false) {
@@ -147,7 +148,8 @@ async function loadModels() {
 async function startCamera(deviceId) {
   const video = S.video || document.createElement('video');
   video.muted = true; video.playsInline = true;
-  const testSrc = q.get('src');
+  // test mode plays a video file from this site's own test/ folder instead of the camera
+  const testSrc = /^test\/[\w.-]+\.(mp4|webm)$/.test(q.get('src') || '') ? q.get('src') : null;
   if (testSrc) { video.src = testSrc; video.loop = true; await video.play(); S.video = video; S.camLabel = 'test video'; return; }
   if (S.stream) S.stream.getTracks().forEach((t) => t.stop());
   S.stream = await navigator.mediaDevices.getUserMedia({
@@ -497,7 +499,7 @@ function updatePanels() {
   $('l-lum').textContent = Math.round(S.lum.mean);
   $('l-cmp').textContent = S.boost && S.cmpRaw != null ? `${S.cmpRaw} → ${S.cmpFix}` : 'Not needed';
   const tag = $('view-tag');
-  tag.textContent = (S.dark ? 'Simulated dark room' : 'Camera view') + (S.boost ? `, low-light boost ×${S.gain.toFixed(1)}` : '');
+  tag.textContent = (S.dark ? 'Simulated dark room' : S.camLabel === 'test video' ? 'Test video, not the camera' : 'Camera view') + (S.boost ? `, low-light boost ×${S.gain.toFixed(1)}` : '');
   tag.classList.toggle('boosted', S.boost);
 }
 
